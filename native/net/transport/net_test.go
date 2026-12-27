@@ -218,14 +218,14 @@ func TestWalletHTTP(t *testing.T) {
 	}()
 	a := &app{socks: path}
 	a.http = a.client(&tls.Config{InsecureSkipVerify: true})
-	if s, b := a.fetch("POST", "https://mempool.space/api/tx", "{hello"); s != 200 || string(b) != "mempool.space POST {hello" {
+	if s, b := a.fetch("POST", "https://blockstream.info/api/tx", "{hello"); s != 200 || string(b) != "blockstream.info POST {hello" {
 		t.Fatal(s, string(b))
 	}
 	a.fetch("GET", "https://api.kraken.com/x", "")
-	if s, _ := a.fetch("GET", "https://1rpc.io/away", ""); s != 302 {
+	if s, _ := a.fetch("GET", "https://eth.drpc.org/away", ""); s != 302 {
 		t.Fatal("followed a redirect")
 	}
-	for _, bad := range []string{"https://evil.example/", "http://mempool.space/", "https://mempool.space.evil.example/", "https://mempool.space:8443/", "https://x@mempool.space/", "https://evil.example/@mempool.space", "file:///etc/passwd"} {
+	for _, bad := range []string{"https://evil.example/", "http://blockstream.info/", "https://blockstream.info.evil.example/", "https://blockstream.info:8443/", "https://x@blockstream.info/", "https://evil.example/@blockstream.info", "http://evil.onion/", "https://mempool.space/", "file:///etc/passwd"} {
 		if s, _ := a.fetch("GET", bad, ""); s != 0 {
 			t.Fatal("reached", bad)
 		}
@@ -235,7 +235,7 @@ func TestWalletHTTP(t *testing.T) {
 	}
 	// The real client insists on a genuine certificate.
 	b := &app{socks: path}
-	if s, _ := b.fetch("GET", "https://mempool.space/", ""); s != 0 {
+	if s, _ := b.fetch("GET", "https://blockstream.info/", ""); s != 0 {
 		t.Fatal("accepted a fake certificate")
 	}
 }
@@ -249,8 +249,8 @@ func TestLive(t *testing.T) {
 	eth, sol := `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}`, `{"jsonrpc":"2.0","id":1,"method":"getGenesisHash","params":[]}`
 	var wait sync.WaitGroup
 	for _, q := range [][3]string{
-		{"GET", "https://mempool.space/signet/api/v1/fees/recommended", ""}, {"GET", "https://blockstream.info/signet/api/blocks/tip/height", ""}, {"GET", "https://mempool.space/api/v1/fees/recommended", ""}, {"GET", "https://blockstream.info/api/blocks/tip/height", ""},
-		{"POST", "https://ethereum-sepolia-rpc.publicnode.com", eth}, {"POST", "https://sepolia.drpc.org", eth}, {"POST", "https://1rpc.io/sepolia", eth}, {"POST", "https://ethereum-rpc.publicnode.com", eth}, {"POST", "https://eth.drpc.org", eth}, {"POST", "https://1rpc.io/eth", eth},
+		{"GET", "http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion/signet/api/v1/fees/recommended", ""}, {"GET", "http://explorerzydxu5ecjrkwceayqybizmpjjznk5izmitf2modhcusuqlid.onion/signet/api/fee-estimates", ""}, {"GET", "http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion/api/v1/fees/recommended", ""}, {"GET", "http://explorerzydxu5ecjrkwceayqybizmpjjznk5izmitf2modhcusuqlid.onion/api/blocks/tip/height", ""}, {"GET", "https://blockstream.info/api/blocks/tip/height", ""},
+		{"POST", "https://ethereum-sepolia-rpc.publicnode.com", eth}, {"POST", "https://sepolia.drpc.org", eth}, {"POST", "https://ethereum-rpc.publicnode.com", eth}, {"POST", "https://eth.drpc.org", eth},
 		{"POST", "https://api.devnet.solana.com", sol}, {"POST", "https://api.mainnet-beta.solana.com", sol}, {"POST", "https://solana-rpc.publicnode.com", sol},
 		{"GET", "https://api.coinbase.com/v2/prices/BTC-USD/spot", ""}, {"GET", "https://api.kraken.com/0/public/Ticker?pair=XBTUSD", ""}, {"GET", "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd", ""},
 	} {

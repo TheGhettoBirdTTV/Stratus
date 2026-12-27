@@ -4,6 +4,7 @@ on:
     branches: [main, platforms]
     tags: ['v*']
   workflow_dispatch:
+concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
 permissions:
   contents: write
 jobs:
@@ -39,7 +40,12 @@ jobs:
       - name: Run two copies against each other over the real Tor network
         run: |
           cd desktop
-          if [ "$RUNNER_OS" = Windows ]; then export APP="$PWD/dist/win-unpacked/Strata.exe"; else export APP="$(echo "$PWD"/dist/mac*/Strata.app/Contents/MacOS/Strata)"; codesign -dv "${APP%/Contents*}" || true; fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Windows Server keeps microphones off until told otherwise
+            for k in 'HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone' 'HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged' 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'; do MSYS2_ARG_CONV_EXCL='*' reg add "$k" /v Value /t REG_SZ /d Allow /f; done
+            export APP="$PWD/dist/win-unpacked/Strata.exe"
+          else export APP="$(echo "$PWD"/dist/mac*/Strata.app/Contents/MacOS/Strata)"; codesign -dv "${APP%/Contents*}" || true
+          fi
           node test.mjs shots || node test.mjs shots
         timeout-minutes: 25
       - uses: actions/upload-artifact@v4

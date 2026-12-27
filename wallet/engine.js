@@ -30,15 +30,17 @@ export function serviceFee(coin, amount, price) {
 }
 
 // ---- networks ----
+// Both explorers' own Tor addresses: their ordinary ones turn Tor users away. An onion address is itself the proof of who answers.
+const MEMPOOL = 'http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion', BLOCKSTREAM = 'http://explorerzydxu5ecjrkwceayqybizmpjjznk5izmitf2modhcusuqlid.onion';
 export const NETS = {
   test: {
-    btc: { urls: ['https://mempool.space/signet/api', 'https://blockstream.info/signet/api'], net: btc.TEST_NETWORK, path: "m/84'/1'/0'" },
-    eth: { urls: ['https://ethereum-sepolia-rpc.publicnode.com', 'https://sepolia.drpc.org', 'https://1rpc.io/sepolia'], chain: 11155111n },
+    btc: { urls: [MEMPOOL + '/signet/api', BLOCKSTREAM + '/signet/api'], net: btc.TEST_NETWORK, path: "m/84'/1'/0'" },
+    eth: { urls: ['https://ethereum-sepolia-rpc.publicnode.com', 'https://sepolia.drpc.org'], chain: 11155111n },
     sol: { urls: ['https://api.devnet.solana.com'], genesis: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG' },
   },
   real: {
-    btc: { urls: ['https://mempool.space/api', 'https://blockstream.info/api'], net: btc.NETWORK, path: "m/84'/0'/0'" },
-    eth: { urls: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org', 'https://1rpc.io/eth'], chain: 1n },
+    btc: { urls: [MEMPOOL + '/api', BLOCKSTREAM + '/api', 'https://blockstream.info/api'], net: btc.NETWORK, path: "m/84'/0'/0'" },
+    eth: { urls: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'], chain: 1n },
     sol: { urls: ['https://api.mainnet-beta.solana.com', 'https://solana-rpc.publicnode.com'], genesis: '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d' },
   },
 };

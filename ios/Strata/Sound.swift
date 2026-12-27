@@ -14,7 +14,7 @@ final class Sound {
         guard engine == nil else { return }
         let s = AVAudioSession.sharedInstance(), e = AVAudioEngine()
         do {
-            try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+            try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth])
             try s.setActive(true)
             try e.inputNode.setVoiceProcessingEnabled(true)
             e.attach(player)

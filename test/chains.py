@@ -120,7 +120,7 @@ def https(chains, directory, port=443):
     hosts = re.findall(r'"([a-z0-9.-]+)": true', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../native/net/transport/http.go")).read())
     key, name, now = ec.generate_private_key(ec.SECP256R1()), x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test")]), datetime.datetime.now(datetime.timezone.utc)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1).not_valid_before(now - datetime.timedelta(1)).not_valid_after(now + datetime.timedelta(9))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in hosts]), False).add_extension(x509.BasicConstraints(True, None), True).sign(key, hashes.SHA256()))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in hosts if not h.endswith(".onion")]), False).add_extension(x509.BasicConstraints(True, None), True).sign(key, hashes.SHA256()))
     pem = cert.public_bytes(serialization.Encoding.PEM)
     open(directory + "/ca.pem", "wb").write(pem)
     open(directory + "/server.pem", "wb").write(pem + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
@@ -134,6 +134,7 @@ def https(chains, directory, port=443):
             if not st: s.close_connection = True; return  # dead line
             s.send_response(st); s.send_header("content-length", str(len(r.encode()))); s.end_headers(); s.wfile.write(r.encode())
         do_GET = do_POST = go
+    plain = http.server.ThreadingHTTPServer(("127.0.0.1", 80), H); plain.daemon_threads = True; threading.Thread(target=plain.serve_forever, daemon=True).start()  # onion addresses
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H); srv.daemon_threads = True
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(directory + "/server.pem"); srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

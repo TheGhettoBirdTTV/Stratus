@@ -6,7 +6,7 @@ UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "u
 OUT = sys.argv[1]; os.makedirs(OUT, exist_ok=True)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import chains
-CH = chains.Chains(); chains.https(CH, os.environ["CERTS"])
+CH = chains.Chains(); HOSTS = set(chains.https(CH, os.environ["CERTS"]))
 VAULT = os.path.join(UI, "..", "vault")
 from PIL import Image, ImageDraw, ImageFilter
 def scene(path, w=1600, h=1200, exif=True):
@@ -155,7 +155,7 @@ def wallet(a, fp, br):
     j.tap("Back"); j.problems[:] = [p for p in j.problems if "404" not in p]  # the disguised script from media()
     ok(not j.problems, "Jess's screens clean " + str(j.problems[:3])); j.ctx.close(); a.p.bring_to_front(); a.tap("Back")
     # The line drops at the worst moment.
-    a.tap("You"); a.tap("Wallet"); a.until("SOL"); a.tap("Send"); a.p.get_by_label("Address to pay").fill(to); a.p.get_by_label("Amount", exact=True).fill("50"); a.tap("Continue"); a.until("Confirm and send"); CH.down = {"mempool.space", "blockstream.info"}
+    a.tap("You"); a.tap("Wallet"); a.until("SOL"); a.tap("Send"); a.p.get_by_label("Address to pay").fill(to); a.p.get_by_label("Amount", exact=True).fill("50"); a.tap("Continue"); a.until("Confirm and send"); CH.down = HOSTS
     a.tap("Confirm and send"); a.until("Not sure it was sent", 120); a.shot("78-unsure"); n = len(val("walletLog")); a.tap("Done"); CH.down = set(); a.p.evaluate("app.back()"); a.sync()
     a.p.locator(".item", has_text="Unclear").first.click(); a.sync(); a.tap("Try sending it again"); a.until("is on its way"); a.tap("Done"); ok(len(val("walletLog")) == n and val("walletLog")[0]["state"] == "sent", "an interrupted payment is sent again without paying twice")
     CH.mine_btc(); a.tap("Back"); a.tap("You"); a.tap("Wallet"); a.until("Done, "); a.p.wait_for_timeout(1200); a.p.evaluate("document.querySelector('.screen:last-of-type .scroll').scrollTop = 330"); a.p.wait_for_timeout(150); a.shot("79-history"); ok(True, "payments are marked done once confirmed")

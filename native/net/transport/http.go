@@ -14,12 +14,14 @@ import (
 	"time"
 )
 
-// The wallet's only way out: these servers, over HTTPS, through Tor. Whatever goes wrong in the wallet page, it has
+// The wallet's only way out: these servers, through Tor, over HTTPS or at an onion address, which Tor itself encrypts and
+// proves. Whatever goes wrong in the wallet page, it has
 // nowhere else to send anything. Each server gets its own Tor circuit.
 var walletHosts = map[string]bool{
-	"mempool.space": true, "blockstream.info": true,
+	"mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion": true,
+	"explorerzydxu5ecjrkwceayqybizmpjjznk5izmitf2modhcusuqlid.onion": true, "blockstream.info": true,
 	"ethereum-rpc.publicnode.com": true, "ethereum-sepolia-rpc.publicnode.com": true, "solana-rpc.publicnode.com": true,
-	"eth.drpc.org": true, "sepolia.drpc.org": true, "1rpc.io": true,
+	"eth.drpc.org": true, "sepolia.drpc.org": true,
 	"api.devnet.solana.com": true, "api.mainnet-beta.solana.com": true,
 	"api.coinbase.com": true, "api.kraken.com": true, "api.coingecko.com": true,
 }
@@ -49,11 +51,15 @@ func (a *app) client(conf *tls.Config) *http.Client {
 		Transport: &http.Transport{
 			TLSClientConfig: conf, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second,
 			DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
-				host, _, err := net.SplitHostPort(addr)
+				host, port, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, err
 				}
-				c, err := dialSocks(a.socks, host, 443, a.circuits+"-"+host)
+				number := uint16(443)
+				if port == "80" {
+					number = 80
+				}
+				c, err := dialSocks(a.socks, host, number, a.circuits+"-"+host)
 				if err == nil {
 					c.SetDeadline(time.Time{})
 				}
@@ -66,7 +72,7 @@ func (a *app) client(conf *tls.Config) *http.Client {
 // fetch returns status 0 if the server could not be reached or is not on the list.
 func (a *app) fetch(method, address, body string) (int, []byte) {
 	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !walletHosts[u.Host] || method != "GET" && method != "POST" {
+	if err != nil || u.Scheme != "https" && !(u.Scheme == "http" && strings.HasSuffix(u.Host, ".onion")) || u.User != nil || u.Port() != "" || !walletHosts[u.Host] || method != "GET" && method != "POST" {
 		return 0, nil
 	}
 	a.httpOnce.Do(func() {
