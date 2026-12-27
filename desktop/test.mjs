@@ -50,7 +50,7 @@ try {
   await until(async () => (await a.call('state')).wallet, 'wallet made'); await answer('correct horse'); await a.see('Write these words'); const words = await a.page.locator('.phrase li').allInnerTexts(); await a.shot('4-phrase'); ok(words.length === 12, 'a wallet is made'); await a.tap('I have written them down');
   await a.page.getByRole('button', { name: 'Show recovery phrase' }).click(); await answer('wrong horse'); await a.see('did not unlock'); ok(true, 'a wrong password shows nothing');
   const plain = everything(a.dir).filter((f) => { try { const t = readFileSync(f); return t.includes(words.slice(0, 3).join(' ')) || t.includes('hello from the desktop'); } catch (e) { return false; } }); ok(plain.length === 0, 'nothing readable on disk ' + plain);
-  if (APP) { await until(async () => { const t = await a.page.locator('.chat.money').allInnerTexts(); return t.length === 3 && t.every((x) => /\n0 (BTC|ETH|SOL)/.test(x)); }, 'live balances', 180000); ok(true, 'live test networks answer for all three coins'); await a.shot('5-wallet'); }
+  if (APP) { await until(async () => { const t = await a.page.locator('.chat.money').allInnerTexts(); return t.length === 3 && t.every((x) => /\n0 (BTC|ETH|SOL)/.test(x)); }, 'live balances', 180000).catch(async (e) => { console.log(await a.page.locator('.chat.money').allInnerTexts()); throw e; }); ok(true, 'live test networks answer for all three coins'); await a.shot('5-wallet'); }
   await a.page.setViewportSize({ width: 1200, height: 800 }).catch(() => {}); await a.tap('Back'); await a.shot('6-wide');
   ok(!a.problems.length && !b.problems.length, 'no errors ' + [...a.problems, ...b.problems].slice(0, 4));
   console.log(passed, 'desktop checks passed');

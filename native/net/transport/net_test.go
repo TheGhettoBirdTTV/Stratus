@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -237,4 +238,32 @@ func TestWalletHTTP(t *testing.T) {
 	if s, _ := b.fetch("GET", "https://mempool.space/", ""); s != 0 {
 		t.Fatal("accepted a fake certificate")
 	}
+}
+
+// Asks each of the wallet's servers one question through a real Tor (STRATA_LIVE is its SOCKS port). For ci/live.sh.
+func TestLive(t *testing.T) {
+	socks := os.Getenv("STRATA_LIVE")
+	if socks == "" {
+		t.Skip("needs the internet")
+	}
+	eth, sol := `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}`, `{"jsonrpc":"2.0","id":1,"method":"getGenesisHash","params":[]}`
+	var wait sync.WaitGroup
+	for _, q := range [][3]string{
+		{"GET", "https://mempool.space/signet/api/v1/fees/recommended", ""}, {"GET", "https://blockstream.info/signet/api/blocks/tip/height", ""}, {"GET", "https://mempool.space/api/v1/fees/recommended", ""}, {"GET", "https://blockstream.info/api/blocks/tip/height", ""},
+		{"POST", "https://ethereum-sepolia-rpc.publicnode.com", eth}, {"POST", "https://sepolia.drpc.org", eth}, {"POST", "https://1rpc.io/sepolia", eth}, {"POST", "https://ethereum-rpc.publicnode.com", eth}, {"POST", "https://eth.drpc.org", eth}, {"POST", "https://1rpc.io/eth", eth},
+		{"POST", "https://api.devnet.solana.com", sol}, {"POST", "https://api.mainnet-beta.solana.com", sol}, {"POST", "https://solana-rpc.publicnode.com", sol},
+		{"GET", "https://api.coinbase.com/v2/prices/BTC-USD/spot", ""}, {"GET", "https://api.kraken.com/0/public/Ticker?pair=XBTUSD", ""}, {"GET", "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd", ""},
+	} {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			for try := range 3 { // each try leaves Tor somewhere else
+				a := &app{socks: "tcp:" + socks, circuits: rand.Text()}
+				began := time.Now()
+				status, body := a.fetch(q[0], q[1], q[2])
+				t.Logf("%s try %d: %d in %.1fs %.90q", q[1], try, status, time.Since(began).Seconds(), body)
+			}
+		}()
+	}
+	wait.Wait()
 }

@@ -7,6 +7,14 @@ on:
 permissions:
   contents: write
 jobs:
+  live:
+    runs-on: ubuntu-24.04
+    continue-on-error: true  # tells us how other people's servers are doing, not whether Strata is right
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: native/net/go.mod, cache: false }
+      - run: sudo apt-get update -q && sudo apt-get install -yq tor && ci/live.sh "$(command -v tor)"
   desktop:
     strategy:
       fail-fast: false

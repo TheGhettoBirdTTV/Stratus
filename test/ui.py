@@ -126,7 +126,7 @@ def wallet(a, fp, br):
         a.tap("Copy address"); ok(rpc(0, "#log").endswith("copy " + addr[c]), n + " address can be copied"); a.tap("Close")
     CH.fund_btc(addr["btc"], 2_000_000); CH.fund_eth(addr["eth"], 2); CH.fund_sol(addr["sol"], 5); CH.fund_sol(fee_sol, 1)
     a.tap("Back"); a.tap("You"); a.tap("Wallet"); a.until("0.02 BTC"); a.until("2 ETH"); a.until("5 SOL"); a.p.wait_for_timeout(2600); a.shot("63-wallet"); ok(True, "coins arrive in all three balances")
-    ok(all("443" not in u for _, u in CH.log) and any("coinbase" in u for _, u in CH.log), "its requests really went out through Tor")
+    ok(all(":443" not in u for _, u in CH.log) and any("coinbase" in u for _, u in CH.log), "its requests really went out through Tor")
     # Bitcoin, in dollars. $100 is the top of the 0.65% bracket.
     to = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
     a.tap("Send"); a.p.get_by_label("Address to pay").fill("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsq"); a.p.get_by_label("Amount", exact=True).fill("100"); a.tap("Continue"); a.until("address", 60); a.p.wait_for_timeout(300); a.shot("64-typo"); ok(a.p.get_by_role("button", name="Confirm and send").count() == 0, "a mistyped address is refused"); a.p.wait_for_timeout(2800)
