@@ -1,0 +1,301 @@
+package core
+
+import (
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// App connects the core to the program around it: Electron on Mac and Windows, Swift on iPhone. Both sides send small
+// JSON messages, described by the cases in Handle and the calls to emit.
+type App struct {
+	Dir       string // where everything is kept
+	Master    []byte // 32 bytes that the system's own key store keeps for us
+	Tor       string // the tor program; or RunTor, where there cannot be one
+	RunTor    func(settings string) (io.ReadCloser, func(), error)
+	TorConfig string // tests only
+	Device    string // "desktop" or "ios", for wording
+	Ahead     bool   // reminders are handed over in advance, because we may not be running when they are due
+	Emit      func(message []byte)
+
+	api     *api
+	sound   *phoneAudio
+	loud    bool
+	mu      sync.Mutex
+	count   int
+	waiting map[string]func(a, b string)
+	planned string
+	quit    chan struct{}
+	pulse   *time.Timer
+}
+
+func (a *App) emit(kind string, m obj) { m["t"] = kind; b, _ := json.Marshal(m); a.Emit(b) }
+
+func (a *App) Start() error {
+	a.waiting, a.quit = map[string]func(a, b string){}, make(chan struct{})
+	if a.RunTor == nil {
+		a.RunTor = torProgram(a.Tor)
+	}
+	p := &profiles{dir: a.Dir, master: a.Master, events: a}
+	p.tor = newTor(a.Dir+string(os.PathSeparator)+"tor", a.TorConfig, a.RunTor)
+	a.sound = &phoneAudio{send: func(b []byte) {
+		if x := p.onCall(); x != nil {
+			x.node.sendAudio(b)
+		}
+	}, play: func(pcm []int16) {
+		b := make([]byte, 0, 2*len(pcm))
+		for _, s := range pcm {
+			b = binary.LittleEndian.AppendUint16(b, uint16(s))
+		}
+		a.emit("play", obj{"a": base64.StdEncoding.EncodeToString(b)})
+	}}
+	a.api = &api{p: p, phone: a, audio: a.sound, device: a.Device, jobs: map[string]*job{}}
+	if err := p.start(); err != nil {
+		return err
+	}
+	go func() {
+		for {
+			select {
+			case <-a.quit:
+				return
+			case <-time.After(5 * time.Second):
+				a.remind()
+			}
+		}
+	}()
+	return nil
+}
+
+func (a *App) Stop() { close(a.quit); a.sound.stop(); a.api.p.stop() }
+
+// ask waits for an answer from the program around us.
+func (a *App) ask(kind string, m obj, answer func(a, b string)) {
+	a.mu.Lock()
+	a.count++
+	id := strconv.Itoa(a.count)
+	a.waiting[id] = answer
+	a.mu.Unlock()
+	m["id"] = id
+	a.emit(kind, m)
+}
+
+type request struct{ T, ID, M, A, B, Who string }
+
+// Handle takes one message. It never blocks for long, and may be called from anywhere.
+func (a *App) Handle(message []byte) {
+	var q request
+	if json.Unmarshal(message, &q) != nil {
+		return
+	}
+	reply := func(m obj) { m["id"] = q.ID; a.emit("reply", m) }
+	switch q.T {
+	case "call": // the page's Native.call
+		go func() { reply(obj{"a": a.api.call(q.M, q.A, q.B)}) }()
+	case "picture":
+		go func() {
+			kind, b := a.api.picture(q.A)
+			reply(obj{"kind": kind, "a": base64.StdEncoding.EncodeToString(b)})
+		}()
+	case "http": // for the wallet engine of the identity named in Who
+		x := a.find(q.Who)
+		if x == nil {
+			reply(obj{"status": 0, "a": ""})
+			return
+		}
+		x.node.http(q.M, q.A, q.B, func(status int, body string) { reply(obj{"status": status, "a": body}) })
+	case "engineDone":
+		go a.api.walletDone(q.ID, q.A, q.B)
+	case "answer":
+		a.mu.Lock()
+		f := a.waiting[q.ID]
+		delete(a.waiting, q.ID)
+		a.mu.Unlock()
+		if f != nil {
+			go f(q.A, q.B)
+		}
+	case "mic":
+		b, _ := base64.StdEncoding.DecodeString(q.A)
+		pcm := make([]int16, len(b)/2)
+		for i := range pcm {
+			pcm[i] = int16(binary.LittleEndian.Uint16(b[2*i:]))
+		}
+		a.sound.mic(pcm)
+	case "save": // writes a decrypted copy where the user chose
+		go func() { reply(obj{"ok": a.saveTo(q.Who, q.A, q.B)}) }()
+	case "network":
+		go func() {
+			for i, x := range a.api.p.all() {
+				x.node.networkChanged(i == 0)
+			}
+		}()
+	case "wake": // the system may have closed our sockets while we were suspended
+		go func() {
+			for i, x := range a.api.p.all() {
+				x.node.relaunch()
+				time.AfterFunc(4*time.Second, func() { x.node.networkChanged(i == 0) })
+			}
+		}()
+	}
+}
+
+func (a *App) find(id string) *profile {
+	for _, x := range a.api.p.all() {
+		if x.id == id {
+			return x
+		}
+	}
+	return nil
+}
+
+func (a *App) saveTo(who, blob, path string) (ok bool) {
+	defer func() { ok = recover() == nil && ok }()
+	x := a.find(who)
+	if x == nil {
+		return false
+	}
+	var f *attachment
+	x.node.with(func() { f = x.node.attachment(blob) })
+	if f == nil {
+		return false
+	}
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return false
+	}
+	defer out.Close()
+	for i := range f.pieces() {
+		b, err := x.disk.getPiece(blob, i)
+		if err != nil {
+			return false
+		}
+		if _, err := out.Write(b); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ---- listener: news from the identities. Notifications never say who or what. ----
+
+func (a *App) changed() {
+	// Many changes at once become one redraw.
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pulse == nil {
+		a.pulse = time.AfterFunc(30*time.Millisecond, func() {
+			a.mu.Lock()
+			a.pulse = nil
+			a.mu.Unlock()
+			unread := 0
+			for _, x := range a.api.p.all() {
+				x.node.with(func() { unread += x.node.unreadTotal() })
+			}
+			a.emit("changed", obj{"unread": unread})
+			a.handOver()
+		})
+	}
+}
+
+func (a *App) message() {
+	a.emit("news", obj{"title": "New message", "text": "Open Strata to read it"})
+}
+func (a *App) request() {
+	a.emit("news", obj{"title": "Someone wants to connect", "text": "Open Strata to see who"})
+}
+func (a *App) plan(news string) {
+	a.emit("news", obj{"title": news, "text": "Open Strata to see it", "calendar": true})
+}
+
+func (a *App) callChanged() {
+	ringing, talking := false, false
+	if x := a.api.p.onCall(); x != nil {
+		x.node.with(func() {
+			if c := x.node.call; c != nil {
+				ringing, talking = c.ringing, !c.ringing && c.connected
+			}
+		})
+	}
+	if talking {
+		a.sound.start()
+	} else {
+		a.sound.stop()
+	}
+	a.emit("line", obj{"ringing": ringing, "talking": talking})
+	a.changed()
+}
+
+func (a *App) audio(from *Node, peer string, seq int, frame []byte) {
+	if a.api.p.line.Load() == from {
+		a.sound.receive(peer, seq, frame)
+	}
+}
+
+func (a *App) remind() {
+	if a.Ahead {
+		return
+	}
+	cur := a.api.p.current()
+	for _, x := range a.api.p.all() {
+		var due []string
+		x.node.with(func() { due = x.node.remind(now()) })
+		for _, s := range due {
+			a.emit("news", obj{"title": s + pick(x == cur, "", ", for another identity"), "text": "Open Strata to see it", "calendar": true, "always": true})
+		}
+	}
+}
+
+// handOver gives the system all coming reminders, whenever they have changed.
+func (a *App) handOver() {
+	if !a.Ahead {
+		return
+	}
+	l := []reminder{}
+	for _, x := range a.api.p.all() {
+		x.node.with(func() { l = append(l, x.node.upcoming()...) })
+	}
+	s := text(l)
+	a.mu.Lock()
+	same := s == a.planned
+	a.planned = s
+	a.mu.Unlock()
+	if !same {
+		a.emit("reminders", obj{"list": l})
+	}
+}
+
+// ---- platform ----
+
+func (a *App) withMic(then func()) {
+	a.ask("withMic", obj{}, func(yes, _ string) {
+		if yes == "1" {
+			then()
+		}
+	})
+}
+
+func (a *App) setSpeaker(on bool) {
+	a.mu.Lock()
+	a.loud = on
+	a.mu.Unlock()
+	a.emit("speaker", obj{"on": on})
+	a.changed()
+}
+
+func (a *App) speaker() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.loud }
+
+func (a *App) tell(name string, details obj) { a.emit(name, details) }
+
+func (a *App) confirm(who *profile, why string, fresh bool, done func(secret, problem string)) {
+	a.ask("confirm", obj{"who": who.id, "why": why, "fresh": fresh}, done)
+}
+
+func (a *App) engine(who *profile, id, op, args, phrase string) {
+	a.emit("engine", obj{"who": who.id, "id": id, "op": op, "args": args, "phrase": phrase})
+}
+
+func (a *App) push(script string) { a.emit("push", obj{"script": script}) }

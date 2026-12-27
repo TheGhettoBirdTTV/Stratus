@@ -1,0 +1,21 @@
+{
+  "name": "strata-wallet",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@scure/base": "2.5.1",
+    "@scure/bip32": "2.5.0",
+    "@scure/bip39": "2.5.0",
+    "@scure/btc-signer": "2.5.0",
+    "micro-eth-signer": "0.21.0",
+    "micro-sol-signer": "0.8.2",
+    "@noble/curves": "2.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

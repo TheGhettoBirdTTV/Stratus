@@ -1,0 +1,88 @@
+{
+  "name": "strata",
+  "productName": "Strata",
+  "version": "0.8.0",
+  "description": "Encrypted messages, calls, tasks and money between people, with no server",
+  "author": "magwiredavid-gif",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/magwiredavid-gif/Stratus",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test.mjs",
+    "dist": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.66.1"
+  },
+  "build": {
+    "appId": "app.strata.desktop",
+    "files": [
+      "main.js",
+      "preload.js",
+      "prompt.html",
+      "prompt.js",
+      "audio.html",
+      "audio.js",
+      "worklet.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../assets",
+        "to": "assets"
+      },
+      {
+        "from": "icons",
+        "to": "icons"
+      },
+      {
+        "from": "bin/${os}-${arch}",
+        "to": "bin"
+      }
+    ],
+    "electronLanguages": [
+      "en",
+      "en-US"
+    ],
+    "protocols": [
+      {
+        "name": "Strata invite",
+        "schemes": [
+          "strata"
+        ]
+      }
+    ],
+    "artifactName": "Strata-${os}-${arch}.${ext}",
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "icons/icon.png",
+      "category": "public.app-category.social-networking",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "For calls and voice messages.",
+        "NSCameraUsageDescription": "For scanning invites and taking photos."
+      }
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "icons/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Strata-windows-${arch}-setup.${ext}"
+    }
+  }
+}

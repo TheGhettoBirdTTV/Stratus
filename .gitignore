@@ -1,0 +1,16 @@
+node_modules/
+/out/
+/native/out/
+/desktop/bin/
+/desktop/dist/
+/desktop/shots/
+/ios/build/
+/ios/shots/
+/ios/Strata.xcodeproj/
+/ios/Strata/Info.plist
+/dist/
+__pycache__/
+*.jks
+*.pass
+*.p12
+.DS_Store

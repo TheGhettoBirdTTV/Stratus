@@ -1,0 +1,61 @@
+name: Build
+on:
+  push:
+    branches: [main, platforms]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, dir: mac-arm64, goos: darwin, goarch: arm64, tor: macos-aarch64, flags: --mac --arm64 }
+          - { os: macos-15-intel, dir: mac-x64, goos: darwin, goarch: amd64, tor: macos-x86_64, flags: --mac --x64 }
+          - { os: windows-2025, dir: win-x64, goos: windows, goarch: amd64, tor: windows-x86_64, flags: --win --x64 }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash } }
+    env: { CGO_ENABLED: '0' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: native/net/go.mod, cache: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: ci/tor-bundle.sh ${{ matrix.tor }} desktop/bin/${{ matrix.dir }}
+      - run: cd native/net && go vet ./... && go test ./... && GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -trimpath -ldflags '-s -w' -o ../../desktop/bin/${{ matrix.dir }}/strata-core${{ matrix.goos == 'windows' && '.exe' || '' }} ./desktop
+      - run: cd desktop && npm ci && node node_modules/electron/install.js && npx electron-builder --publish never ${{ matrix.flags }}
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+      - name: Run two copies against each other over the real Tor network
+        run: |
+          cd desktop
+          if [ "$RUNNER_OS" = Windows ]; then export APP="$PWD/dist/win-unpacked/Strata.exe"; else export APP="$(echo "$PWD"/dist/mac*/Strata.app/Contents/MacOS/Strata)"; codesign -dv "${APP%/Contents*}" || true; fi
+          node test.mjs shots || node test.mjs shots
+        timeout-minutes: 25
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'desktop-${{ matrix.dir }}', path: "desktop/dist/*.dmg\ndesktop/dist/*.exe\ndesktop/shots" }
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: native/net/go.mod, cache: false }
+      - run: brew install xcodegen
+      - run: cd ios && ./prepare.sh && xcodegen
+      - name: Build for iPhones, unsigned
+        run: |
+          cd ios && xcodebuild -project Strata.xcodeproj -scheme Strata -configuration Release -sdk iphoneos -derivedDataPath build/out CODE_SIGNING_ALLOWED=NO build -quiet
+          mkdir -p build/ipa/Payload && cp -r build/out/Build/Products/Release-iphoneos/Strata.app build/ipa/Payload/ && (cd build/ipa && zip -qry ../Strata-ios-unsigned.ipa Payload)
+      - name: Build for the Simulator
+        run: cd ios && xcodebuild -project Strata.xcodeproj -scheme Strata -configuration Debug -sdk iphonesimulator -arch arm64 -derivedDataPath build/sim CODE_SIGN_IDENTITY=- build -quiet
+      - name: Run it against a peer over the real Tor network
+        run: |
+          ci/tor-bundle.sh macos-aarch64 "$RUNNER_TEMP/peer" && (cd native/net && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/peer/core" ./desktop)
+          python3 ci/ios-smoke.py ios/build/sim/Build/Products/Debug-iphonesimulator/Strata.app "$RUNNER_TEMP/peer/core" "$RUNNER_TEMP/peer/tor/tor" ios/shots
+        timeout-minutes: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ios, path: "ios/build/*.ipa\nios/shots" }
