@@ -56,8 +56,8 @@
         ]
       }
     ],
-    "artifactName": "Strata-${os}-${arch}.${ext}",
     "mac": {
+      "artifactName": "Strata-mac.${ext}",
       "target": [
         "dmg"
       ],
@@ -79,11 +79,10 @@
       "icon": "icons/icon.png"
     },
     "nsis": {
-      "oneClick": false,
+      "oneClick": true,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": false,
-      "artifactName": "Strata-windows-${arch}-setup.${ext}"
+      "artifactName": "Strata-windows-setup.${ext}"
     }
   }
 }

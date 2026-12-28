@@ -6,28 +6,35 @@ When there is no internet, messages hop over Bluetooth from one nearby device to
 
 For **Android, iPhone, Mac and Windows**, and all of them talk to each other.
 
+## Download
+
+<p align="center">
+  <a href="https://github.com/magwiredavid-gif/Stratus/releases/latest/download/Strata-android.apk"><img src="docs/buttons/android.svg" alt="Download Strata for Android" width="270"></a>
+  <a href="https://github.com/magwiredavid-gif/Stratus/releases/latest/download/Strata-windows-setup.exe"><img src="docs/buttons/windows.svg" alt="Download Strata for Windows" width="270"></a>
+  <br>
+  <a href="https://github.com/magwiredavid-gif/Stratus/releases/latest/download/Strata-mac.dmg"><img src="docs/buttons/mac.svg" alt="Download Strata for Mac" width="270"></a>
+  <a href="#iphone"><img src="docs/buttons/iphone.svg" alt="Strata for iPhone: extra steps needed" width="270"></a>
+</p>
+
 ![Strata's screens](docs/screens.png)
 
 > **Early software.** Nobody outside the project has audited it. Don't rely on it where a failure could put someone in danger.
 > The wallet uses **test coins only** in this version. Never send real money to its addresses.
 
-## Download
+## Installing
 
-Everything is on the [Releases page](https://github.com/magwiredavid-gif/Stratus/releases). The Android app is also [in this repository](android/Strata-android.apk).
+| Device | After you download |
+|---|---|
+| **Android** 8 or newer | Open the file and tap **Install**. The first time, Android asks you to allow installing from your browser |
+| **Windows** 10 or 11 | Open the file. Strata installs and starts by itself. If Windows says it protected your PC, choose **More info**, then **Run anyway** |
+| **Mac**, Apple or Intel chip | Open the file, drag Strata to Applications and open it. When macOS blocks it, go to **System Settings, Privacy & Security** and choose **Open Anyway** |
+| **iPhone**, iOS 17 or newer | Not directly installable yet. See [below](#iphone) |
 
-| Device | File | To install |
-|---|---|---|
-| Android 8 or newer | `Strata-android.apk` | Open it and allow installing from that app when Android asks |
-| Windows 10 or 11 | `Strata-windows-x64-setup.exe` | If Windows says it protected your PC, choose **More info**, then **Run anyway** |
-| Mac with an Apple chip | `Strata-mac-arm64.dmg` | Drag it to Applications and open it. When macOS blocks it, go to **System Settings, Privacy & Security** and choose **Open Anyway** |
-| Mac with an Intel chip | `Strata-mac-x64.dmg` | The same |
-| iPhone, iOS 17 or newer | `Strata-ios-unsigned.ipa` | **Not directly installable.** Apple only allows apps signed with an Apple developer account. See [below](#iphone) |
-
-Windows and macOS warn because these builds are not signed with paid developer certificates. `SHA256SUMS.txt` lets you check your download.
+Windows and macOS warn because these builds are not signed with paid developer certificates. `SHA256SUMS.txt` on the [Releases page](https://github.com/magwiredavid-gif/Stratus/releases) lets you check your download.
 
 ### iPhone
 
-The `.ipa` has to be signed before an iPhone accepts it:
+Apple only allows apps that are signed with an Apple account, so there is no one-tap download yet. [Download Strata-ios-unsigned.ipa](https://github.com/magwiredavid-gif/Stratus/releases/latest/download/Strata-ios-unsigned.ipa), which has to be signed before an iPhone accepts it:
 
 - **To try it yourself:** open the project in Xcode with your own Apple ID (steps under [Building](#building)), or use a sideloading tool you trust. With a free Apple ID, Apple makes you repeat this every 7 days.
 - **To give it to others:** an Apple Developer Program membership allows TestFlight or the App Store.
@@ -117,10 +124,8 @@ Found a security problem? Please use **Security, Report a vulnerability** on thi
 **Mac and Windows**, on the system you build for, with Go and Node:
 
 ```sh
-ci/tor-bundle.sh macos-aarch64 desktop/bin/mac-arm64     # or macos-x86_64 mac-x64, or windows-x86_64 win-x64
-cd native/net && CGO_ENABLED=0 go build -o ../../desktop/bin/mac-arm64/strata-core ./desktop && cd ../../desktop    # .exe on Windows
-# then the Bluetooth radio, into the same folder: the command is at the top of desktop/ble/main.swift and desktop/ble/windows.cpp
-npm ci && npx electron-builder --mac --arm64
+ci/desktop-parts.sh mac-arm64     # or mac-x64, or win-x64 in Git Bash
+cd desktop && npm ci && npx electron-builder --mac --arm64
 ```
 
 **iPhone**, on a Mac with Xcode and Go:

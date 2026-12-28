@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="270" height="80" viewBox="0 0 270 80" role="img" aria-label="Windows: Download the installer">
+<rect width="270" height="80" rx="20" fill="#ffa07a"/>
+<g fill="none" stroke="#3a1022" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="19" y="22" width="38" height="27" rx="3"/><path d="M38 49v9M29 58h18"/></g>
+<g fill="#3a1022" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"><text x="74" y="38" font-size="24" font-weight="700">Windows</text><text x="74" y="59" font-size="15">Download the installer</text></g>
+</svg>
