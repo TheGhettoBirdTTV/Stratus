@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish on the Releases page, such as 0.9.0. Leave empty to only build and test.
+        description: Version to publish on the Releases page, such as 0.9.1. Leave empty to only build and test.
         default: ''
 concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
 permissions:
@@ -81,6 +81,50 @@ jobs:
           cd desktop && npm ci && export APP="$RUNNER_TEMP/Strata.app/Contents/MacOS/Strata"
           node test.mjs shots || node test.mjs shots
         timeout-minutes: 30
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x64, file: Strata-linux }
+          - { os: ubuntu-24.04-arm, arch: arm64, file: Strata-linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: native/net/go.mod, cache: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update -q && sudo apt-get install -yq xvfb xdotool gnome-keyring dbus-x11 desktop-file-utils tor bluez bluez-test-tools
+      - run: cd desktop/ble/linux && go vet . && go mod verify
+      - run: ci/desktop-parts.sh linux-${{ matrix.arch }}
+      - run: cd desktop && npm ci && node node_modules/electron/install.js && npx electron-builder --publish never --linux --${{ matrix.arch }} -c.linux.artifactName='${{ matrix.file }}.${ext}'
+      - name: Install it, and try what only Linux does
+        run: |
+          sudo apt-get install -yq "./desktop/dist/${{ matrix.file }}.deb" && desktop-file-validate /usr/share/applications/strata.desktop
+          cd desktop && export APP=/opt/Strata/strata
+          xvfb-run -a dbus-run-session -- node test-linux.mjs shots
+          xvfb-run -a ../ci/keyring.sh node test-linux.mjs shots
+      - name: Run two copies against each other over the real Tor network
+        run: cd desktop && export APP=/opt/Strata/strata && (xvfb-run -a ../ci/keyring.sh node test.mjs shots || xvfb-run -a ../ci/keyring.sh node test.mjs shots)
+        timeout-minutes: 25
+      - name: Try the AppImage, without the installed app
+        run: |
+          sudo apt-get remove -yq strata && cd desktop
+          export APPIMAGE_FILE="$PWD/dist/${{ matrix.file }}.AppImage" APP="$PWD/dist/${{ matrix.file }}.AppImage"
+          xvfb-run -a dbus-run-session -- node test-linux.mjs shots
+      - name: Bluetooth between two virtual adapters, through the real BlueZ and kernel
+        if: matrix.arch == 'x64'
+        run: |
+          sudo apt-get install -yq "linux-modules-extra-$(uname -r)" && sudo modprobe hci_vhci
+          sudo systemctl start bluetooth; sudo btvirt -l2 > btvirt.log 2>&1 &
+          sleep 10; ls /sys/class/bluetooth
+          python3 test/bluez.py "$PWD/desktop/bin/linux-x64/strata-ble"
+          RADIO="$PWD/desktop/bin/linux-x64/strata-ble" test/desktop.sh shots-bluetooth
+        timeout-minutes: 15
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'linux-${{ matrix.arch }}', path: "desktop/dist/*.deb\ndesktop/dist/*.AppImage\ndesktop/shots*" }
   ios:
     runs-on: macos-15
     steps:
@@ -105,7 +149,7 @@ jobs:
         with: { name: ios, path: "ios/build/*.ipa\nios/shots" }
   release:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
-    needs: [desktop, mac-intel, ios]
+    needs: [desktop, mac-intel, linux, ios]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -115,6 +159,6 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}', VERSION: '${{ inputs.version }}' }
         run: |
           N="${VERSION:-$GITHUB_REF_NAME}" && V="v${N#v}"
-          mkdir files && find got -name 'Strata-*.dmg' -exec mv {} files/ \; && find got -name 'Strata-*.exe' -exec mv {} files/ \; && find got -name 'Strata-*.ipa' -exec mv {} files/ \;
-          cp android/Strata-android.apk files/ && cd files && test $(ls | wc -l) = 4 && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+          mkdir files && find got -name 'Strata-*.dmg' -exec mv {} files/ \; && find got -name 'Strata-*.exe' -exec mv {} files/ \; && find got \( -name 'Strata-*.ipa' -o -name 'Strata-*.deb' -o -name 'Strata-*.AppImage' \) -exec mv {} files/ \;
+          cp android/Strata-android.apk files/ && cd files && test $(ls | wc -l) = 8 && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
           gh release create "$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Strata ${V#v}" --notes-file ../docs/RELEASE.md *

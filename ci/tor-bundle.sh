@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetches the Tor Project's own build of Tor and checks their signature.  Usage: tor-bundle.sh windows-x86_64|macos-aarch64|macos-x86_64 OUTDIR
+# Fetches the Tor Project's own build of Tor and checks their signature.  Usage: tor-bundle.sh windows-x86_64|macos-aarch64|macos-x86_64|linux-x86_64|linux-aarch64 OUTDIR
 set -e
 V=16.0.4 N="tor-expert-bundle-$1-$V.tar.gz" U="https://archive.torproject.org/tor-package-archive/torbrowser/$V"
 KEY=EF6E286DDA85EA2A4BA7DE684E2C6E8793298290  # Tor Browser Developers, https://support.torproject.org/tbb/how-to-verify-signature/

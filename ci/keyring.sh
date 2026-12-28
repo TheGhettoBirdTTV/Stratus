@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs a command in a desktop session of its own with an unlocked keyring.  Usage: keyring.sh COMMAND…
+exec dbus-run-session -- sh -c 'printf test | gnome-keyring-daemon --unlock --components=secrets >/dev/null && XDG_CURRENT_DESKTOP=GNOME KEYRING=1 exec "$@"' sh "$@"

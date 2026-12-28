@@ -13,8 +13,8 @@ const until = async (f, what, ms = PATIENCE) => { const end = Date.now() + ms; f
 
 async function open(name) {
   const dir = mkdtempSync(path.join(tmpdir(), 'strata-'));
-  const args = ['--user-data-dir=' + dir, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])];
-  const app = await _electron.launch({ executablePath: APP || undefined, args: APP ? args : ['.', ...args], timeout: 60000, env: process.env });
+  const args = ['--user-data-dir=' + dir, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...(process.platform === 'linux' && process.getuid() === 0 ? ['--no-sandbox'] : [])];
+  const app = await _electron.launch({ executablePath: APP || undefined, args: APP ? args : ['.', ...args], timeout: 60000, env: { ...process.env, STRATA_ADAPTER: name === 'Ann' ? 'hci0' : 'hci1' } });
   const page = await app.firstWindow(), problems = [];
   page.on('pageerror', (e) => problems.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   await page.getByLabel('Your name').fill(name); await page.getByRole('button', { name: 'Start' }).click();
@@ -51,9 +51,9 @@ try {
   await a.page.getByRole('button', { name: 'Show recovery phrase' }).click(); await answer('wrong horse'); await a.see('did not unlock'); ok(true, 'a wrong password shows nothing');
   const plain = everything(a.dir).filter((f) => { try { const t = readFileSync(f); return t.includes(words.slice(0, 3).join(' ')) || t.includes('hello from the desktop'); } catch (e) { return false; } }); ok(plain.length === 0, 'nothing readable on disk ' + plain);
   if (APP) { await until(async () => { const t = await a.page.locator('.chat.money').allInnerTexts(); return t.length === 3 && t.every((x) => /\n0 (BTC|ETH|SOL)/.test(x)); }, 'live balances', 180000).catch(async (e) => { console.log(await a.page.locator('.chat.money').allInnerTexts()); throw e; }); ok(true, 'live test networks answer for all three coins'); await a.shot('5-wallet'); }
-  if (!APP) {  // with a pretend radio, test/fake-ble.js
+  if (!APP) {  // see test/desktop.sh
     await a.page.setViewportSize({ width: 440, height: 880 }).catch(() => {}); await a.tap('Back'); writeFileSync(JSON.parse(process.env.STRATA_DEV).offline, ''); await a.see('No internet'); await a.call('send', B, 'still here?');
-    await until(async () => (await b.call('chat', A)).messages.some((m) => m.text === 'still here?'), 'message over Bluetooth'); ok((await a.call('chat', B)).nearby, 'without internet, messages go over Bluetooth'); await a.shot('7-bluetooth');
+    await until(async () => (await b.call('chat', A)).messages.some((m) => m.text === 'still here?'), 'message over Bluetooth', 180000); ok((await a.call('chat', B)).nearby, 'without internet, messages go over Bluetooth'); await a.shot('7-bluetooth');
     unlinkSync(JSON.parse(process.env.STRATA_DEV).offline); await until(async () => { const c = await a.call('chat', B); return c.online && !c.nearby; }, 'back on the internet'); ok(true, 'and back again when it returns'); await a.tap('You'); await a.tap('Profile and settings');
   } else console.log('Bluetooth here:', JSON.stringify((await a.call('state')).bluetooth));
   await a.page.setViewportSize({ width: 1200, height: 800 }).catch(() => {}); await a.tap('Back'); await a.shot('6-wide');

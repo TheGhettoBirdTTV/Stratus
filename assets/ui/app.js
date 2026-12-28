@@ -595,7 +595,7 @@
   function on(what) { return (state.device || "android") === what; }
   function shareApp() {
     if (!on("android")) {
-      sheet(h("h2", {}, "Share the app"), h("p", { cls: "dim" }, "Send them the link to the download page. It has Strata for Android, iPhone, Mac and Windows."),
+      sheet(h("h2", {}, "Share the app"), h("p", { cls: "dim" }, "Send them the link to the download page. It has Strata for Android, iPhone, Mac, Windows and Linux."),
         btn(on("ios") ? "Send the link" : "Copy the link", function () { closeSheet(); attempt(function () { api("shareApp"); }); }, "main wide", "share"), btn("Cancel", closeSheet, "wide"));
       return;
     }

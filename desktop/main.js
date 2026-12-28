@@ -1,11 +1,11 @@
 'use strict';
-// The Mac and Windows app. It draws assets/ui, runs the core (native/net/desktop) as a program beside it, and does what
+// The Mac, Windows and Linux app. It draws assets/ui, runs the core (native/net/desktop) as a program beside it, and does what
 // only the computer can: windows, notifications, sound, files and keeping one key safe. No page here can reach any network.
 const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, powerMonitor, protocol, safeStorage, session, shell, systemPreferences } = require('electron');
 const { spawn } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
 
-const MAC = process.platform === 'darwin', WINDOWS = process.platform === 'win32', HOME = 'https://strata.invalid/', RELEASES = 'https://github.com/magwiredavid-gif/Stratus/releases';
+const MAC = process.platform === 'darwin', WINDOWS = process.platform === 'win32', LINUX = process.platform === 'linux', HOME = 'https://strata.invalid/', RELEASES = 'https://github.com/magwiredavid-gif/Stratus/releases';
 const DEV = app.isPackaged ? null : JSON.parse(process.env.STRATA_DEV || '{}');  // test settings; an installed app has none
 const inside = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'), icons = app.isPackaged ? path.join(process.resourcesPath, 'icons') : path.join(__dirname, 'icons');
 const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', svg: 'image/svg+xml', woff2: 'font/woff2' };
@@ -14,9 +14,7 @@ const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', svg: 
 for (const [k, v] of [['host-resolver-rules', 'MAP * ~NOTFOUND'], ['proxy-server', '127.0.0.1:9'], ['disable-background-networking'], ['disable-component-update'], ['disable-domain-reliability'],
   ['force-webrtc-ip-handling-policy', 'disable_non_proxied_udp'], ['autoplay-policy', 'no-user-gesture-required']]) app.commandLine.appendSwitch(k, v);
 if (app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', app.commandLine.getSwitchValue('user-data-dir'));
-if (!app.requestSingleInstanceLock()) app.exit(0);
-app.setAsDefaultProtocolClient('strata');
-
+if (!app.requestSingleInstanceLock() || process.argv.includes('--quit')) app.exit(0);
 let win, tray, audio, vault, invite, quitting = false, ready = false;
 
 // ---- the core ----
@@ -25,21 +23,43 @@ const waiting = new Map();
 const tell = (m) => { if (core && core.stdin.writable) core.stdin.write(JSON.stringify(m) + '\n'); };
 const ask = (m) => new Promise((ok) => { m.id = 'q' + ++asked; waiting.set(m.id, ok); tell(m); });
 
-/** One random key, sealed by the Mac's Keychain or the Windows account. Everything on disk depends on it. */
-function master() {
+/** One random key, sealed by the Mac's Keychain, the Windows account or the Linux keyring. Everything on disk depends on it. */
+async function master() {
   if (DEV && DEV.master) return DEV.master;
-  const file = path.join(app.getPath('userData'), 'master.bin');
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer has no safe place for keys, so Strata cannot start.');
-  if (fs.existsSync(file)) return safeStorage.decryptString(fs.readFileSync(file));
-  const key = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(file, safeStorage.encryptString(key), { mode: 0o600 });
-  return key;
+  const file = path.join(app.getPath('userData'), 'master.bin'), locked = path.join(app.getPath('userData'), 'master.lock');
+  // Some Linux desktops have no keyring. Electron would then use a password that everyone knows; we ask for a real one.
+  const safe = safeStorage.isEncryptionAvailable() && (!LINUX || safeStorage.getSelectedStorageBackend() !== 'basic_text');
+  if (LINUX && fs.existsSync(locked)) {
+    const b = fs.readFileSync(locked);
+    for (let note = ''; ; note = 'That is not the password.') {
+      const p = await appPassword(false, note);
+      if (!p) return null;
+      try {
+        const d = crypto.createDecipheriv('aes-256-gcm', stretch(p, b.subarray(0, 16)), b.subarray(16, 28));
+        d.setAuthTag(b.subarray(28, 44));
+        return Buffer.concat([d.update(b.subarray(44)), d.final()]).toString('hex');
+      } catch (e) { /* ask again */ }
+    }
+  }
+  if (fs.existsSync(file)) {
+    if (!safe) throw new Error('The key to your data is in the keyring of the desktop you used before, and it cannot be reached now. Sign in to that desktop, or unlock its keyring, and open Strata again.');
+    try { return safeStorage.decryptString(fs.readFileSync(file)); } catch (e) { throw new Error('This computer did not give Strata the key to its data. Unlock your keyring or sign in again, then open Strata.'); }
+  }
+  const key = crypto.randomBytes(32);
+  if (safe) { fs.writeFileSync(file, safeStorage.encryptString(key.toString('hex')), { mode: 0o600 }); return key.toString('hex'); }
+  if (!LINUX) throw new Error('This computer has no safe place for keys, so Strata cannot start.');
+  const p = await appPassword(true, '');
+  if (!p) return null;
+  const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', stretch(p, salt), iv), sealed = Buffer.concat([c.update(key), c.final()]);
+  fs.writeFileSync(locked, Buffer.concat([salt, iv, c.getAuthTag(), sealed]), { mode: 0o600 });
+  return key.toString('hex');
 }
+const stretch = (p, salt) => crypto.scryptSync(p.normalize('NFKC'), salt, 32, { N: 1 << 17, r: 8, p: 1, maxmem: 1 << 28 });
 
-function startCore() {
+function startCore(key) {
   const bin = DEV && DEV.bin || path.join(app.isPackaged ? process.resourcesPath : __dirname, 'bin'), exe = WINDOWS ? '.exe' : '';
   core = spawn(path.join(bin, 'strata-core' + exe), [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
-  tell({ Dir: path.join(app.getPath('userData'), 'data'), Master: master(), Tor: DEV && DEV.tor || path.join(bin, 'tor', 'tor' + exe), TorConfig: DEV && DEV.torConfig || '' });
+  tell({ Dir: path.join(app.getPath('userData'), 'data'), Master: key, Tor: DEV && DEV.tor || path.join(bin, 'tor', 'tor' + exe), TorConfig: DEV && DEV.torConfig || '' });
   let rest = [];
   core.stdout.on('data', (b) => {
     for (let at; (at = b.indexOf(10)) >= 0; b = b.subarray(at + 1)) { rest.push(b.subarray(0, at)); const line = Buffer.concat(rest).toString(); rest = []; heard(JSON.parse(line)); }
@@ -54,7 +74,7 @@ function startCore() {
 function fatal(text) { quitting = true; dialog.showErrorBox('Strata', text); app.exit(1); }
 
 /** A computer always has a loopback address, and some have addresses of virtual machines. Neither gets anyone online. */
-function online() { return !(DEV && DEV.offline && fs.existsSync(DEV.offline)) && Object.entries(os.networkInterfaces()).some(([n, l]) => !/^(vEthernet \((Default|WSL)|vmnet|VMware|VirtualBox|vboxnet|bridge|docker|awdl|llw|utun)/i.test(n) && l.some((i) => !i.internal && !/^(fe80|169\.254)/.test(i.address))); }
+function online() { const virtual = LINUX ? /^(docker|br-|veth|virbr|vmnet|vboxnet|lxc|lxd|cni|podman|tun|tap|wg|tailscale|zt)/ : /^(vEthernet \((Default|WSL)|vmnet|VMware|VirtualBox|vboxnet|bridge|docker|awdl|llw|utun)/i; return !(DEV && DEV.offline && fs.existsSync(DEV.offline)) && Object.entries(os.networkInterfaces()).some(([n, l]) => !virtual.test(n) && l.some((i) => !i.internal && !/^(fe80|169\.254)/.test(i.address))); }
 
 // ---- Bluetooth: a small program of its own, because Electron cannot be found by others. It speaks the lines of the core. ----
 let ble, bleTries = 0;
@@ -83,12 +103,12 @@ const say = (text) => run('app.say(' + JSON.stringify(text) + ')');
 function heard(m) {
   switch (m.t) {
     case 'reply': { const f = waiting.get(m.id); waiting.delete(m.id); if (f) f(m); break; }
-    case 'changed': run('app.changed()'); if (MAC) app.dock.setBadge(m.unread ? String(m.unread) : ''); break;
+    case 'changed': run('app.changed()'); if (MAC) app.dock.setBadge(m.unread ? String(m.unread) : ''); else if (LINUX) app.setBadgeCount(m.unread || 0); break;
     case 'line': line(m); break;
     case 'play': if (audio && !audio.isDestroyed()) audio.webContents.send('play', Buffer.from(m.a, 'base64')); break;
     case 'news': news(m); break;
     case 'radio': radio(m.a); break;
-    case 'askBluetooth': shell.openExternal(MAC ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth' : 'ms-settings:bluetooth'); break;
+    case 'askBluetooth': if (LINUX) { if (m.state === 'off' && ble) ble.stdin.write('power\n'); else say('Your system does not let Strata use Bluetooth. Look in its Bluetooth settings.'); } else shell.openExternal(MAC ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth' : 'ms-settings:bluetooth'); break;
     case 'push': run(m.script); break;
     case 'copy': clipboard.writeText(m.text); break;
     case 'share': clipboard.writeText(m.text); say('Copied. Paste it into a message, email or chat to send it.'); break;
@@ -137,6 +157,7 @@ function openWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('did-finish-load', () => { ready = true; openInvite(); });
+  if (LINUX) win.webContents.on('before-input-event', (e, k) => { if (k.type === 'keyDown' && k.control && k.key.toLowerCase() === 'q') app.quit(); });  // not every Linux desktop shows the icon in the panel
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); hint(); } });
   win.loadURL(HOME + 'index.html');
 }
@@ -144,10 +165,10 @@ function hint() {
   const file = path.join(app.getPath('userData'), 'hinted');
   if (MAC || fs.existsSync(file)) return;
   fs.writeFileSync(file, '');
-  new Notification({ title: 'Strata is still running', body: 'So that people can reach you. To stop it, right-click its icon by the clock and choose Quit.' }).show();
+  new Notification({ title: 'Strata is still running', body: 'So that people can reach you. To stop it, ' + (LINUX ? 'press Ctrl+Q in its window.' : 'right-click its icon by the clock and choose Quit.') }).show();
 }
 function openInvite() { if (invite && ready) { run('app.open(' + JSON.stringify(invite) + ')'); invite = null; } }
-function invited(url) { if (url && url.startsWith('strata:')) invite = url; openWindow(); openInvite(); }
+function invited(url) { if (url && url.startsWith('strata:')) invite = url; if (!core) { if (prompt) prompt.focus(); return; } openWindow(); openInvite(); }
 
 ipcMain.on('native', async (e, method, a, b) => { e.returnValue = win && e.sender === win.webContents ? (await ask({ t: 'call', m: method, a, b })).a : '{}'; });
 
@@ -215,14 +236,41 @@ function password(m) {
 }
 ipcMain.on('secret', (e, secret) => { if (prompt && e.sender === prompt.webContents) prompt.reply(String(secret)); });
 
+/** Where Linux has no keyring, Strata itself opens with a password. */
+function appPassword(fresh, note) {
+  return new Promise((ok) => {
+    let done = false;
+    const w = prompt = new BrowserWindow({ width: 400, height: fresh ? 420 : 300, useContentSize: true, resizable: false, minimizable: false, maximizable: false, title: 'Strata', autoHideMenuBar: true, icon: path.join(icons, 'geode.png'), backgroundColor: '#3a1022', webPreferences: secure('prompt', 'prompt') });
+    w.reply = (secret) => { done = true; w.destroy(); prompt = null; ok(secret); };
+    w.on('close', () => { if (!done) w.reply(''); });
+    w.loadURL('https://prompt.invalid/prompt.html#' + encodeURIComponent((fresh ? '3' : '2') + note));
+  });
+}
+
+// ---- Linux: what the other systems do for an app by themselves ----
+const share = (...p) => path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), ...p), startup = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart', 'strata.desktop');
+const entry = () => { const exe = '"' + (process.env.APPIMAGE || process.execPath).replace(/(["`$\\])/g, '\\$1').replace(/%/g, '%%') + '"'; return `[Desktop Entry]\nType=Application\nName=Strata\nComment=Private messages and calls, with no server\nExec=${exe} %u\nIcon=${process.env.APPIMAGE ? share('icons', 'strata.png') : 'strata'}\nTerminal=false\nStartupWMClass=Strata\nCategories=Network;InstantMessaging;\nMimeType=x-scheme-handler/strata;\nActions=Quit;\n\n[Desktop Action Quit]\nName=Quit Strata\nExec=${exe} --quit\n`; };
+function put(file, data) { try { if (fs.existsSync(file) && fs.readFileSync(file).equals(Buffer.from(data))) return; fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, data); } catch (e) { /* only a convenience */ } }
+/** An AppImage is one file that nothing knows about. This puts it in the menu, and lets invite links open it. */
+function integrate() {
+  if (!process.env.APPIMAGE || fs.existsSync('/usr/share/applications/strata.desktop')) return;
+  put(share('icons', 'strata.png'), fs.readFileSync(path.join(icons, 'icon.png')));
+  put(share('applications', 'strata.desktop'), entry());
+}
+const startsAtLogin = () => LINUX ? fs.existsSync(startup) : app.getLoginItemSettings().openAtLogin;
+function startAtLogin(yes) { if (!LINUX) app.setLoginItemSettings({ openAtLogin: yes }); else if (yes) put(startup, entry()); else fs.rmSync(startup, { force: true }); }
+
+if (LINUX) integrate();
+app.setAsDefaultProtocolClient('strata');
+
 // ---- life ----
-app.on('second-instance', (e, argv) => invited(argv.find((a) => a.startsWith('strata:'))));
+app.on('second-instance', (e, argv) => argv.includes('--quit') ? app.quit() : invited(argv.find((a) => a.startsWith('strata:'))));
 app.on('open-url', (e, url) => { e.preventDefault(); if (app.isReady()) invited(url); else invite = url; });
-app.on('activate', openWindow);
+app.on('activate', () => { if (core) openWindow(); });
 app.on('window-all-closed', () => {});
 app.on('before-quit', () => { quitting = true; if (core) core.stdin.end(); if (ble) ble.stdin.end(); });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   const ui = path.join(inside, 'assets', 'ui');
   serve('ui', async (url) => {
     if (!url.startsWith(HOME)) return null;
@@ -234,16 +282,16 @@ app.whenReady().then(() => {
   serve('vault', (url) => url.startsWith('https://vault.invalid/') && file(path.join(inside, 'assets', 'vault'), url.slice(22)));
   serve('audio', (url) => url.startsWith('https://audio.invalid/') && file(__dirname, url.slice(22).split('#')[0]));
   serve('prompt', (url) => url.startsWith('https://prompt.invalid/') && file(__dirname, url.slice(23).split('#')[0]));
-  try { startCore(); } catch (e) { fatal(e.message); return; }
+  try { const key = await master(); if (!key) { app.exit(0); return; } startCore(key); } catch (e) { fatal(e.message); return; }
   invite = invite || process.argv.find((a) => a.startsWith('strata:'));
   Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
   openWindow();
   if (!MAC) {
-    tray = new Tray(nativeImage.createFromPath(path.join(icons, 'geode.png')).resize({ width: 16, height: 16 }));
+    tray = new Tray(nativeImage.createFromPath(path.join(icons, 'geode.png')).resize(LINUX ? { width: 24, height: 24 } : { width: 16, height: 16 }));
     tray.setToolTip('Strata');
     tray.on('click', openWindow);
     tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Strata', click: openWindow },
-      { label: 'Start when I sign in', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, click: (i) => app.setLoginItemSettings({ openAtLogin: i.checked }) }, { type: 'separator' }, { label: 'Quit', click: () => app.quit() }]));
+      { label: 'Start when I sign in', type: 'checkbox', checked: startsAtLogin(), click: (i) => startAtLogin(i.checked) }, { type: 'separator' }, { label: 'Quit', click: () => app.quit() }]));
   }
   // Rebuild connections at once after sleep or a change of network, instead of waiting for them to time out.
   const where = () => JSON.stringify(Object.values(os.networkInterfaces()).flat().filter((i) => !i.internal && !i.address.startsWith('fe80')).map((i) => i.address).sort());

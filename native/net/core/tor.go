@@ -230,6 +230,9 @@ func torProgram(exe string) func(string) (io.ReadCloser, func(), error) {
 	return func(settings string) (io.ReadCloser, func(), error) {
 		c := exec.Command(exe, "-f", settings, "--defaults-torrc", filepath.Join(filepath.Dir(settings), "none"), "--ignore-missing-torrc")
 		c.Env = append(os.Environ(), "HOME="+filepath.Dir(settings))
+		if libs, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), "libevent*.so*")); runtime.GOOS == "linux" && len(libs) > 0 {
+			c.Env = append(c.Env, "LD_LIBRARY_PATH="+filepath.Dir(exe)) // the Tor Project's build brings its own
+		}
 		quiet(c)
 		out, err := c.StdoutPipe()
 		if err != nil {
