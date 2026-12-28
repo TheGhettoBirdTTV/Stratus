@@ -1363,3 +1363,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+==== Mac and Windows only: Electron (MIT) and Chromium (BSD and others) ====
+https://github.com/electron/electron/blob/main/LICENSE and https://source.chromium.org/chromium/chromium/src/+/main:LICENSE
+
+==== iPhone only: Tor.framework (MIT) ====
+Copyright (c) 2016 Conrad Kramer and contributors. https://github.com/iCepa/Tor.framework
+
+==== Mac, Windows and iPhone: Mozilla's list of certificate authorities, by way of certifi (MPL 2.0) ====
+https://mozilla.org/MPL/2.0/  The file is native/net/transport/roots.pem, unchanged.
