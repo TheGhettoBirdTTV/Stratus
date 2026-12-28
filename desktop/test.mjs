@@ -13,7 +13,7 @@ const until = async (f, what, ms = PATIENCE) => { const end = Date.now() + ms; f
 
 async function open(name) {
   const dir = mkdtempSync(path.join(tmpdir(), 'strata-'));
-  const args = ['--user-data-dir=' + dir, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...(process.platform === 'linux' && process.getuid() === 0 ? ['--no-sandbox'] : [])];
+  const args = ['--user-data-dir=' + dir, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...(process.platform === 'linux' && (process.getuid() === 0 || !APP) ? ['--no-sandbox'] : [])];
   const app = await _electron.launch({ executablePath: APP || undefined, args: APP ? args : ['.', ...args], timeout: 60000, env: { ...process.env, STRATA_ADAPTER: name === 'Ann' ? 'hci0' : 'hci1' } });
   const page = await app.firstWindow(), problems = [];
   page.on('pageerror', (e) => problems.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
