@@ -310,7 +310,7 @@ static void start() {
     } catch (const hresult_error& e) {
         halt();
         std::lock_guard g(mu);
-        state(e.code() == E_ACCESSDENIED ? "denied" : "off");
+        state(e.code() == hresult(static_cast<int32_t>(0x80070005)) ? "denied" : "off");
     }
 }
 
