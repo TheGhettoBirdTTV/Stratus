@@ -12,7 +12,7 @@ For **Android, iPhone, Mac and Windows**, and all of them talk to each other.
 
 ## Download
 
-Everything is on the [Releases page](https://github.com/magwiredavid-gif/Stratus/releases/latest).
+Everything is on the [Releases page](https://github.com/magwiredavid-gif/Stratus/releases). The Android app is also [in this repository](android/Strata-android.apk).
 
 | Device | File | To install |
 |---|---|---|
