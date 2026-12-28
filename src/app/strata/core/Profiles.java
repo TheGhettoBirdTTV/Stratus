@@ -39,6 +39,10 @@ public final class Profiles {
         /** News about a task or meeting, for the identity on screen or another. */
         void plan(String news);
         void audio(String peerFp, int seq, byte[] frame);
+        /** The Bluetooth radio: switch it on (ending any links it has) or off, send bytes over a link, or end one. */
+        void radio(boolean on);
+        void radioSend(int link, byte[] data);
+        void radioClose(int link);
     }
 
     public static final class Profile {
@@ -88,6 +92,11 @@ public final class Profiles {
             public void request(String name) { listener.request(name); }
             public void callChanged() { listener.callChanged(); }
             public void plan(String news) { listener.plan(news); }
+            public void radio(int link, byte[] data) {
+                if (current == null || current.node != self[0]) return;
+                if (data.length == 0) listener.radioClose(link); else listener.radioSend(link, data);
+            }
+            public void radioReset() { if (current != null && current.node == self[0]) listener.radio(true); }
             public void audio(String fp, int seq, byte[] f) { if (line.get() == self[0]) listener.audio(fp, seq, f); }
         });
         self[0] = n;
@@ -113,7 +122,7 @@ public final class Profiles {
     }
 
     public void switchTo(String id) {
-        synchronized (this) { current = find(id); saveIndex(); }
+        synchronized (this) { current = find(id); saveIndex(); moveMesh(); }
         listener.changed();
     }
 
@@ -130,6 +139,7 @@ public final class Profiles {
             p.node.reloadTor();
             current = p;
             saveIndex();
+            moveMesh();
         }
         listener.changed();
         return p;
@@ -155,9 +165,44 @@ public final class Profiles {
                 current.node.reloadTor();
                 saveIndex();
             }
+            moveMesh();
         }
         listener.changed();
         listener.callChanged();
+    }
+
+    // ---- the Bluetooth backup ----
+
+    private boolean mesh;
+    private volatile String radioState = "";
+
+    /** Only the identity on screen takes part. The others' links are dropped, so nothing connects the two. */
+    private void moveMesh() {
+        for (Profile p : all) if (p != current) p.node.setMesh(false);
+        current.node.setMesh(mesh);
+        listener.radio(mesh);
+    }
+
+    /** Follows the setting, which is on unless the user turned it off. */
+    public synchronized void bluetooth() {
+        boolean on = !current.node.setting("bluetooth").equals("off");
+        if (on == mesh) return;
+        mesh = on;
+        moveMesh();
+    }
+
+    public synchronized boolean meshWanted() { return mesh; }
+
+    /** on, off (Bluetooth itself is off), denied, or none (this phone cannot do it). */
+    public void radioState(String s) { if (!s.equals(radioState)) { radioState = s; listener.changed(); } }
+    public String radioState() { return radioState; }
+    public void radioUp(int link, int mtu) { current.node.fromRadio(1, link, mtu, null); }
+    public void radioData(int link, byte[] data) { current.node.fromRadio(2, link, 0, data); }
+    public void radioDown(int link) { current.node.fromRadio(3, link, 0, null); }
+
+    public void setOnline(boolean yes) {
+        boolean first = true;
+        for (Profile p : all) { p.node.setOnline(yes, first); first = false; }
     }
 
     public void networkChanged() {

@@ -2,7 +2,7 @@
 //   node test.mjs SHOTS            this folder, with test settings from STRATA_DEV
 //   APP=path/to/Strata node test.mjs SHOTS     an installed or packaged app, over the real Tor network
 import { _electron } from 'playwright-core';
-import { mkdirSync, mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 const out = process.argv[2] || 'shots', APP = process.env.APP, PATIENCE = APP ? 240000 : 90000;
@@ -51,6 +51,11 @@ try {
   await a.page.getByRole('button', { name: 'Show recovery phrase' }).click(); await answer('wrong horse'); await a.see('did not unlock'); ok(true, 'a wrong password shows nothing');
   const plain = everything(a.dir).filter((f) => { try { const t = readFileSync(f); return t.includes(words.slice(0, 3).join(' ')) || t.includes('hello from the desktop'); } catch (e) { return false; } }); ok(plain.length === 0, 'nothing readable on disk ' + plain);
   if (APP) { await until(async () => { const t = await a.page.locator('.chat.money').allInnerTexts(); return t.length === 3 && t.every((x) => /\n0 (BTC|ETH|SOL)/.test(x)); }, 'live balances', 180000).catch(async (e) => { console.log(await a.page.locator('.chat.money').allInnerTexts()); throw e; }); ok(true, 'live test networks answer for all three coins'); await a.shot('5-wallet'); }
+  if (!APP) {  // with a pretend radio, test/fake-ble.js
+    await a.page.setViewportSize({ width: 440, height: 880 }).catch(() => {}); await a.tap('Back'); writeFileSync(JSON.parse(process.env.STRATA_DEV).offline, ''); await a.see('No internet'); await a.call('send', B, 'still here?');
+    await until(async () => (await b.call('chat', A)).messages.some((m) => m.text === 'still here?'), 'message over Bluetooth'); ok((await a.call('chat', B)).nearby, 'without internet, messages go over Bluetooth'); await a.shot('7-bluetooth');
+    unlinkSync(JSON.parse(process.env.STRATA_DEV).offline); await until(async () => { const c = await a.call('chat', B); return c.online && !c.nearby; }, 'back on the internet'); ok(true, 'and back again when it returns'); await a.tap('You'); await a.tap('Profile and settings');
+  } else console.log('Bluetooth here:', JSON.stringify((await a.call('state')).bluetooth));
   await a.page.setViewportSize({ width: 1200, height: 800 }).catch(() => {}); await a.tap('Back'); await a.shot('6-wide');
   ok(!a.problems.length && !b.problems.length, 'no errors ' + [...a.problems, ...b.problems].slice(0, 4));
   console.log(passed, 'desktop checks passed');

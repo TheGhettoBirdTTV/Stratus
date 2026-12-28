@@ -17,13 +17,14 @@ import app.strata.core.Tor;
 import java.io.File;
 
 /** Keeps this phone reachable. With no server, a peer can only reach us while this is running. */
-public final class NodeService extends Service implements Profiles.Listener, Profiles.Home {
+public final class NodeService extends Service implements Profiles.Listener, Profiles.Home, Radio.Owner {
     static NodeService instance;
     /** The screen, if it exists, and the same again while it is in front. */
     static MainActivity screen, visible;
 
     Profiles profiles;
     CallAudio audio;
+    Radio radio;
     String error;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Network network;
@@ -48,6 +49,8 @@ public final class NodeService extends Service implements Profiles.Listener, Pro
             p.start(lib + "/libstratanet.so", lib + "/libtor.so", new Tor.Paths(new File(getFilesDir(), "tor")), android.os.Process.myPid(), "");
             profiles = p;
             audio = new CallAudio(this, p);
+            radio = new Radio(this, this);
+            p.bluetooth();
             PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
             wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "strata:call");
             near = power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "strata:ear");  // screen off against your ear
@@ -72,6 +75,7 @@ public final class NodeService extends Service implements Profiles.Listener, Pro
     @Override public void onDestroy() {
         instance = null;
         if (audio != null) audio.stop();
+        if (radio != null) radio.stop();
         ring(false);
         main.removeCallbacksAndMessages(null);
         try { unregisterReceiver(connectivity); } catch (RuntimeException ignored) { }
@@ -94,6 +98,8 @@ public final class NodeService extends Service implements Profiles.Listener, Pro
 
     private final Runnable settled = new Runnable() { public void run() {
         Network now = ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).getActiveNetwork();
+        if (profiles == null) return;
+        profiles.setOnline(now != null);
         if (now == null) return;
         boolean moved = networkKnown && !now.equals(network);
         network = now;
@@ -101,10 +107,22 @@ public final class NodeService extends Service implements Profiles.Listener, Pro
         if (moved) profiles.networkChanged();
     } };
 
+    // ---- Bluetooth, for when there is no network at all ----
+
+    public void radio(boolean on) { if (radio != null) radio.set(on); }
+    public void radioSend(int link, byte[] data) { radio.send(link, data); }
+    public void radioClose(int link) { radio.close(link); }
+    public void radioState(String s) { profiles.radioState(s); }
+    public void radioUp(int link, int mtu) { profiles.radioUp(link, mtu); }
+    public void radioData(int link, byte[] data) { profiles.radioData(link, data); }
+    public void radioDown(int link) { profiles.radioDown(link); }
+
     // ---- Profiles events (arrive on network threads) ----
 
     public void changed() {
-        main.post(new Runnable() { public void run() { updateStatus(); schedule(); if (visible != null) visible.refresh(); } });
+        main.post(new Runnable() { public void run() {
+            if (radio != null) radio.eager(!profiles.current().node.hasNetwork());
+            updateStatus(); schedule(); if (visible != null) visible.refresh(); } });
     }
 
     // Notifications never say who or what, so nothing leaks onto the lock screen.
@@ -192,7 +210,7 @@ public final class NodeService extends Service implements Profiles.Listener, Pro
     private String statusText() {
         if (profiles == null) return error == null ? "Connecting" : "Could not start";
         Profiles.Profile p = profiles.current();
-        return profiles.call() != null ? "On a call" : p.node.ready() ? "Reachable" : "Connecting, " + p.node.torPercent() + "%";
+        return profiles.call() != null ? "On a call" : !p.node.hasNetwork() ? profiles.meshWanted() && profiles.radioState().equals("on") ? "No internet, using Bluetooth" : "No internet" : p.node.ready() ? "Reachable" : "Connecting, " + p.node.torPercent() + "%";
     }
 
     private Notification status() { return notification("service", "Strata", shownStatus = statusText(), false); }

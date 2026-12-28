@@ -16,6 +16,7 @@ cp native/out/libtor.so out/lib/arm64-v8a/
 javac --release 8 -encoding utf-8 -classpath "$JAR" -d out/classes $(find src -name '*.java')
 dalvik-exchange --dex --min-sdk-version=26 --output=out/classes.dex out/classes
 aapt package -f -M AndroidManifest.xml -S res -A assets -I "$JAR" -F out/unaligned.apk
+python3 manifest.py out/unaligned.apk
 (cd out && aapt add unaligned.apk classes.dex lib/arm64-v8a/libtor.so lib/arm64-v8a/libstratanet.so >/dev/null)
 zipalign -f 4 out/unaligned.apk out/aligned.apk
 [ -f "$KEYSTORE" ] || keytool -genkeypair -keystore "$KEYSTORE" -storepass:env KEYPASS -keypass:env KEYPASS \

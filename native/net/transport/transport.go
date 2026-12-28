@@ -45,8 +45,8 @@ func init() {
 }
 
 const (
-	cmdInit, cmdAllow, cmdDial, cmdSend, cmdClose, cmdMedia, cmdSigned, cmdRenew, cmdReload, cmdHTTP = 1, 2, 3, 4, 5, 6, 7, 10, 11, 12
-	evReady, evSign, evUp, evDown, evRecord, evMedia, evDialFail, evError, evHTTP                    = 1, 2, 3, 4, 5, 6, 8, 9, 10
+	cmdInit, cmdAllow, cmdDial, cmdSend, cmdClose, cmdMedia, cmdSigned, cmdRenew, cmdReload, cmdHTTP, cmdMesh, cmdRadio, cmdNear, cmdOnline = 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16
+	evReady, evSign, evUp, evDown, evRecord, evMedia, evDialFail, evError, evHTTP, evRadio, evNear                                          = 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12
 
 	// A guest is someone we have not added, who may only ask to be. See conn.guest.
 	maxGuests      = 8
@@ -81,6 +81,7 @@ type app struct {
 	out      io.Writer
 	over     bool // outMu held
 	listener net.Listener
+	mesh     *mesh // a.mu held; nil while Bluetooth is off
 }
 
 // ---- pipe encoding ----
@@ -374,6 +375,15 @@ func (a *app) reload() {
 	}
 }
 
+// online tells Tor whether there is any network to use, which saves the battery it would spend on trying.
+func (a *app) online(yes bool) {
+	if yes {
+		a.controlTor("SETCONF DisableNetwork=0")
+	} else {
+		a.controlTor("SETCONF DisableNetwork=1")
+	}
+}
+
 func (a *app) controlTor(commands ...string) bool {
 	cookie, err := os.ReadFile(a.cookie)
 	if err != nil {
@@ -483,6 +493,62 @@ func (a *app) command(kind byte, p *parser) {
 			status, reply := a.fetch(method, url, body)
 			a.emit(evHTTP, new(msg).u32(id).u32(uint32(status)).put(reply))
 		}()
+	case cmdOnline:
+		go a.online(p.u8() == 1)
+	case cmdMesh: // on or off, our own beacon keys, and everyone we want to recognise
+		on := p.u8() == 1
+		var mine [][]byte
+		for n := p.u32(); n > 0 && !p.bad; n-- {
+			mine = append(mine, append([]byte(nil), p.get()...))
+		}
+		var people []person
+		for n := p.u32(); n > 0 && !p.bad; n-- {
+			x := person{}
+			copy(x.fp[:], p.get())
+			for k := p.u32(); k > 0 && !p.bad; k-- {
+				x.keys = append(x.keys, append([]byte(nil), p.get()...))
+			}
+			people = append(people, x)
+		}
+		a.mu.Lock()
+		m := a.mesh
+		if on && m == nil {
+			m = newMesh(a)
+			a.mesh = m
+		} else if !on {
+			a.mesh = nil
+		}
+		a.mu.Unlock()
+		if on {
+			m.setPeople(mine, people)
+		} else if m != nil {
+			m.close()
+		}
+	case cmdRadio: // what happened, which link, and its size or bytes
+		what, id := p.u8(), p.u32()
+		a.mu.Lock()
+		m := a.mesh
+		a.mu.Unlock()
+		if m == nil {
+			return
+		}
+		switch what {
+		case 1:
+			m.up(id, int(p.u32()))
+		case 2:
+			m.data(id, append([]byte(nil), p.get()...))
+		case 3:
+			m.down(id)
+		}
+	case cmdNear:
+		if b := p.get(); len(b) == 32 {
+			fp := fingerprint(b)
+			go func() {
+				if !a.dialMesh(fp) {
+					a.emit(evDialFail, new(msg).put(fp[:]).u8(1))
+				}
+			}()
+		}
 	case cmdReload:
 		go a.reload()
 	default:
@@ -548,8 +614,12 @@ func (a *app) stop() {
 	for _, c := range a.conns {
 		all = append(all, c)
 	}
-	l := a.listener
+	l, m := a.listener, a.mesh
+	a.mesh = nil
 	a.mu.Unlock()
+	if m != nil {
+		m.close()
+	}
 	if l != nil {
 		l.Close()
 	}

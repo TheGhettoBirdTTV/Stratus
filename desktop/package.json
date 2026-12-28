@@ -1,7 +1,7 @@
 {
   "name": "strata",
   "productName": "Strata",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Encrypted messages, calls, tasks and money between people, with no server",
   "author": "magwiredavid-gif",
   "license": "Apache-2.0",
@@ -68,6 +68,7 @@
       "gatekeeperAssess": false,
       "extendInfo": {
         "NSMicrophoneUsageDescription": "For calls and voice messages.",
+        "NSBluetoothAlwaysUsageDescription": "To reach people nearby when there is no internet, and to help carry their messages.",
         "NSCameraUsageDescription": "For scanning invites and taking photos."
       }
     },

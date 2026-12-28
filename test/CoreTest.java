@@ -67,6 +67,7 @@ public class CoreTest {
         public void message(Message m) { got.add(m.text); }
         public void request(String name) { asked.add(name); }
         public void callChanged() { }
+        public void radio(int link, byte[] b) { } public void radioReset() { }
         final List<String> news = new CopyOnWriteArrayList<>();
         public void plan(String n) { news.add(n); }
         public void audio(String fp, int seq, byte[] f) { heard.add(f); }
@@ -98,7 +99,7 @@ public class CoreTest {
         public void erase(String id) { safes.remove(id); }
         public String loadIndex() { return index; }
         public void saveIndex(String s) { index = s; }
-        public void changed() { } public void message(Message m) { } public void request(String n) { } public void plan(String n) { } public void callChanged() { } public void audio(String f, int s, byte[] b) { }
+        public void changed() { } public void message(Message m) { } public void request(String n) { } public void plan(String n) { } public void radio(boolean on) { } public void radioSend(int l, byte[] b) { } public void radioClose(int l) { } public void callChanged() { } public void audio(String f, int s, byte[] b) { }
         String control(String command) throws Exception {
             try (java.nio.channels.SocketChannel c = java.nio.channels.SocketChannel.open(java.net.UnixDomainSocketAddress.of(new File(dir, "c").toPath()))) {
                 BufferedReader in = new BufferedReader(new InputStreamReader(java.nio.channels.Channels.newInputStream(c)));

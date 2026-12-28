@@ -25,7 +25,7 @@ def scene(path, w=1600, h=1200, exif=True):
 TYPES = dict(html="text/html", css="text/css", js="text/javascript", svg="image/svg+xml", woff2="font/woff2")
 
 # GO=0,2 makes those phones run the core used on iPhone, Mac and Windows (native/net/core) instead of the Android one.
-import gopeer
+import air, gopeer
 GO = {int(x): gopeer.Peer(os.environ["CORE"], os.environ["TORCONF"]) for x in os.environ.get("GO", "").split(",") if x}
 def rpc(who, m, a="", b=""):
     if who in GO: return GO[who].rpc(m, str(a), str(b))
@@ -194,6 +194,46 @@ def plans(a, fp):
     a.p.locator(".plan .grow", has_text="Coffee").click(); a.sync(); a.tap("Cancel it"); a.shot("92-cancel"); a.tap("Cancel the meeting"); wait(lambda: not call(1, "plans", B)["plans"], "cancelled"); ok("plan Meeting cancelled" in rpc(1, "#log"), "cancelling tells them")
     a.p.evaluate("app.back()"); a.p.wait_for_timeout(400); a.p.evaluate("app.calendar()"); a.p.wait_for_timeout(400); ok(a.p.get_by_role("button", name="Next month").count() == 1, "a reminder opens the calendar"); a.tap("Back")
 
+def bluetooth(a, fp, air):
+    """0 and 1 lose the internet. 3 stands between them and still has it. Nobody else is near."""
+    J, B, D = fp["Jess"], fp["Bird"], fp["Dana"]
+    chat = lambda who, c: call(who, "chat", c)
+    def wait(f, what, secs=90):
+        end = time.time() + secs
+        while not f():
+            if time.time() > end:
+                for w in range(4): st = call(w, "state"); print("phone", w, st["bluetooth"], st["internet"], [(c["name"], c["online"], c["nearby"], c["id"][:6], c["group"]) for c in st["chats"]], [(m["text"], m.get("status")) for m in (chat(w, g[0]["id"]).get("messages") or [])][-3:])
+                assert 0, "timed out: " + what
+            a.p.wait_for_timeout(150)
+    wait(lambda: chat(0, J)["online"] and chat(1, B)["online"], "both on the internet"); a.p.wait_for_timeout(1500)
+    g = [c for c in call(0, "state")["chats"] if c["group"] and not c["out"]]
+    ok(not chat(0, J)["nearby"], "with the internet, nothing goes over Bluetooth")
+    ok(json.loads(rpc(0, "get", "mesh")).get("error") and "mesh" not in rpc(0, "state"), "the screens never see the Bluetooth keys")
+    air.near((0, 3), (3, 1)); a.p.wait_for_timeout(1500)
+    for i in (0, 1): rpc(i, "#online", 0)
+    a.until("No internet"); wait(lambda: not chat(3, B)["online"] or chat(3, B)["nearby"], "the internet way is really gone")
+    call(0, "send", J, "is this thing on?"); wait(lambda: chat(0, J)["nearby"] and chat(1, B)["nearby"], "connected over Bluetooth", 120); a.sync(600); a.shot("95-offline")
+    wait(lambda: any(m["text"] == "is this thing on?" for m in chat(1, B)["messages"]), "message"); ok(air.carried[3] > 3000, f"with no internet, a message arrives through someone in between ({air.carried[3]} bytes carried)")
+    a.p.locator(".chat", has_text="Jess").click(); a.sync(); call(1, "send", B, "loud and clear"); a.until("loud and clear"); a.until("Connected over Bluetooth"); a.shot("96-bluetooth-chat")
+    ok(json.loads(rpc(0, "startCall", J)).get("error", "").startswith("Calls need the internet"), "calls say they need the internet")
+    # Small files go, large ones wait.
+    small, big = "/tmp/small.jpg", "/tmp/big.jpg"; scene(small, 320, 240, False); open(big, "wb").write(open(small, "rb").read() + os.urandom(1_300_000))
+    rpc(1, "#attach", B, f"image||image/jpeg|320|240|0||{big}|"); rpc(1, "#attach", B, f"image||image/jpeg|320|240|0||{small}|")
+    f = lambda k: [m["file"] for m in chat(0, J)["messages"] if m["file"] and (m["file"]["size"] > 1e6) == k][-1]
+    wait(lambda: any(m["file"] and m["file"]["size"] < 1e6 and m["file"]["done"] for m in chat(0, J)["messages"][-2:]), "small photo", 120); ok(f(True)["held"] and not f(True)["done"], "a small photo comes over Bluetooth, a large one waits")
+    a.sync(700); a.shot("97-held")
+    g = [c for c in call(0, "state")["chats"] if c["group"] and not c["out"]]
+    if g: call(0, "send", g[0]["id"], "group check"); wait(lambda: any(m["text"] == "group check" for m in chat(1, g[0]["id"])["messages"]) and any(m["text"] == "group check" for m in chat(3, g[0]["id"])["messages"]), "group"); ok(True, "groups work too, with the person who has internet as well")
+    # The one in between leaves; someone who is a stranger to Jess takes over.
+    air.near((0, 2), (2, 1)); call(0, "send", J, "other way round"); wait(lambda: any(m["text"] == "other way round" for m in chat(1, B)["messages"]), "another way", 150); ok(True, "when that person walks off, it finds another way")
+    # Back online.
+    for i in (0, 1): rpc(i, "#online", 1)
+    wait(lambda: chat(0, J)["online"] and not chat(0, J)["nearby"], "back on the internet", 150); wait(lambda: f(True)["done"], "large photo", 120); ok(True, "when the internet returns it takes over, and the large photo follows")
+    a.tap("Back"); a.until("No internet", gone=True)
+    # Off is off.
+    a.tap("You"); a.tap("Profile and settings"); a.p.get_by_role("checkbox", name="Bluetooth backup").scroll_into_view_if_needed(); a.sync(); a.shot("98-setting"); a.p.get_by_role("checkbox", name="Bluetooth backup").click(); a.sync(500)
+    wait(lambda: not air.on[0], "radio off"); ok(call(0, "state")["bluetooth"]["on"] is False, "it can be switched off"); a.p.get_by_role("checkbox", name="Bluetooth backup").click(); a.sync(); wait(lambda: air.on[0], "radio on"); a.tap("Back"); air.near()
+
 def media(a, fp):
     """Voice messages, photos and files, both directions, with Jess."""
     J, B = fp["Jess"], fp["Bird"]
@@ -354,6 +394,8 @@ def main():
         call(2, "accept", fp["Bird"]); a.until(", delivered"); ok(True, "message typed early is delivered on accept")
         a.tap("Back")
         call(3, "add", call(0, "invite")["text"]); a.until("Dana"); a.tap("Accept"); a.until("wants to connect", gone=True)
+        if os.environ.get("ONLY") == "bluetooth":
+            call(0, "group", "Bird Seed crew", ",".join((fp["Jess"], fp["Dana"]))); a.until("Bird Seed crew"); a.p.wait_for_timeout(1500); bluetooth(a, fp, air.Air(rpc, (0, 1, 2, 3))); ok(not a.problems, "no errors " + str(a.problems[:5])); return
         if os.environ.get("ONLY") == "plans":
             call(0, "group", "Bird Seed crew", ",".join((fp["Jess"], fp["Dana"]))); a.until("Bird Seed crew"); a.p.wait_for_timeout(1500); plans(a, fp); ok(not a.problems, "no errors " + str(a.problems[:5])); return
         if os.environ.get("ONLY") == "wallet": wallet(a, fp, br); ok(not a.problems, "no errors " + str(a.problems[:5])); return
@@ -399,6 +441,7 @@ def main():
         else: call(1, "startCall", B); a.until("Wants to talk"); a.tap("Answer"); a.until("Mute"); a.sync(900); a.shot("18-call"); call(1, "hangup"); a.until("Hang up", gone=True)
         deleting(a, fp)
         people(a, fp)
+        bluetooth(a, fp, air.Air(rpc, (0, 1, 2, 3)))
         plans(a, fp)
         wallet(a, fp, br)
         identities(a, fp)

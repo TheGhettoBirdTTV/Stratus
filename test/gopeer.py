@@ -2,7 +2,7 @@
 import base64, json, os, queue, subprocess, tempfile, threading
 class Peer:
     def __init__(s, exe, conf, tor=None):
-        s.dir, s.version, s.log, s.todo, s.refuse, s.owner, s.n, s.wait, s.lock = tempfile.mkdtemp("go"), 0, [], queue.Queue(), False, None, 0, {}, threading.Lock()
+        s.dir, s.version, s.log, s.todo, s.refuse, s.owner, s.n, s.wait, s.lock, s.radio = tempfile.mkdtemp("go"), 0, [], queue.Queue(), False, None, 0, {}, threading.Lock(), []
         s.p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         s.put(dict(Dir=s.dir, Master="42" * 32, Tor=tor or subprocess.check_output(["which", "tor"], text=True).strip(), TorConfig=open(conf).read()))
         threading.Thread(target=s.read, daemon=True).start()
@@ -22,6 +22,7 @@ class Peer:
             elif t == "engine": s.owner = m["who"]; s.todo.put("Vvault.run(%s)" % ",".join(json.dumps(m[k]) for k in ("id", "op", "args", "phrase")))
             elif t == "push": s.todo.put("M" + m["script"])
             elif t == "play": pass
+            elif t == "radio": s.radio.append(m["a"])
             else: s.log.append({"shareApp": "shareapp"}.get(t, t) + "".join(" " + str(m[k]) for k in ("text", "name", "type") if k in m))
     def rpc(s, m, a, b):
         if m == "#version": return str(s.version)
@@ -29,6 +30,9 @@ class Peer:
         if m == "#todo":
             try: return s.todo.get_nowait()
             except queue.Empty: return ""
+        if m == "#air": l, s.radio = s.radio, []; return "".join(x + "\n" for x in l)
+        if m == "#radio": s.put(dict(t="radio", a=a)); return ""
+        if m == "#online": s.put(dict(t="online", a=a)); return ""
         if m == "#refuse": s.refuse = a == "1"; return ""
         if m == "#done": r, p = b.split("\1"); s.put(dict(t="engineDone", id=a, a=r, b=p)); return ""
         if m == "#http": u, body = b.split("\1", 1); r = s.ask(t="http", who=s.owner, m=a, a=u, b=body); return str(r["status"]) + "\1" + r["a"]

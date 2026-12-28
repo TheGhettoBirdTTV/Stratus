@@ -8,11 +8,16 @@ final class NetProcess {
     interface Events {
         void started();
         /** guest: someone who is not on the allowed list, connected only to ask. */
-        void up(long conn, String fp, boolean outgoing, boolean guest);
+        /** nearby: over the Bluetooth mesh. */
+        void up(long conn, String fp, boolean outgoing, boolean guest, boolean nearby);
         void down(long conn);
         void record(long conn, byte[] data);
         void media(long conn, byte[] data);
-        void dialFailed(String fp);
+        void dialFailed(String fp, boolean nearby);
+        /** For the Bluetooth radio to send; empty means end this link. */
+        void radio(int link, byte[] data);
+        /** A contact is this many hops away over Bluetooth, or gone for 0. */
+        void sawNearby(String fp, int hops);
         void http(int id, int status, byte[] body);
         void exited(String why);
     }
@@ -87,6 +92,33 @@ final class NetProcess {
         } });
     }
 
+    /** Our own beacon keys, and those of everyone we want to recognise. */
+    void mesh(final boolean on, final List<byte[]> mine, final Map<String, List<byte[]>> people) {
+        send(13, new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
+            o.writeBoolean(on);
+            if (!on) return;
+            o.writeInt(mine.size());
+            for (byte[] k : mine) Wire.put(o, k);
+            o.writeInt(people.size());
+            for (Map.Entry<String, List<byte[]>> e : people.entrySet()) {
+                Wire.put(o, Crypto.unhex(e.getKey()));
+                o.writeInt(e.getValue().size());
+                for (byte[] k : e.getValue()) Wire.put(o, k);
+            }
+        } });
+    }
+
+    /** What the radio reports: 1 a link of this size, 2 bytes, 3 the end of a link. */
+    void radio(final int what, final int link, final int mtu, final byte[] data) {
+        send(14, new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
+            o.writeByte(what); o.writeInt(link);
+            if (what == 1) o.writeInt(mtu); else if (what == 2) Wire.put(o, data);
+        } });
+    }
+
+    void dialNearby(final String fp) { send(15, new Wire.Writer() { public void write(DataOutputStream o) throws IOException { Wire.put(o, Crypto.unhex(fp)); } }); }
+    void online(final boolean yes) { send(16, new Wire.Writer() { public void write(DataOutputStream o) throws IOException { o.writeBoolean(yes); } }); }
+
     void reload() { send(11, new Wire.Writer() { public void write(DataOutputStream o) { } }); }
 
     void renew() { send(10, new Wire.Writer() { public void write(DataOutputStream o) { } }); }
@@ -116,13 +148,15 @@ final class NetProcess {
                         long conn = m.readLong();
                         String fp = Crypto.hex(Wire.get(m, 32));
                         int kind = m.readByte();
-                        events.up(conn, fp, kind == 1, kind == 2);
+                        events.up(conn, fp, kind == 1, kind == 2, m.readByte() == 1);
                         break;
                     }
                     case 4: events.down(m.readLong()); break;
                     case 5: events.record(m.readLong(), Wire.get(m, MAX)); break;
                     case 6: events.media(m.readLong(), Wire.get(m, MAX)); break;
-                    case 8: events.dialFailed(Crypto.hex(Wire.get(m, 32))); break;
+                    case 8: events.dialFailed(Crypto.hex(Wire.get(m, 32)), m.available() > 0); break;
+                    case 11: events.radio(m.readInt(), Wire.get(m, MAX)); break;
+                    case 12: events.sawNearby(Crypto.hex(Wire.get(m, 32)), m.readByte()); break;
                     case 10: events.http(m.readInt(), m.readInt(), Wire.get(m, MAX)); break;
                     case 9: why = Wire.str(m, MAX); break;
                     default: throw new IOException("unknown event");

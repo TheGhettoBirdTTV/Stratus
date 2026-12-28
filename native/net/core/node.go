@@ -56,6 +56,8 @@ type listener interface {
 	callChanged()
 	plan(news string)
 	audio(from *Node, peer string, seq int, frame []byte)
+	radio(from *Node, link int, data []byte) // for the radio to send; nothing means end this link
+	radioReset(from *Node)                   // the mesh has started afresh and knows no links
 }
 
 // Node is one identity's peer: contacts, groups, reliable messages and calls, on top of the encrypted transport.
@@ -92,6 +94,9 @@ type Node struct {
 	call         *call
 	line         *atomic.Pointer[Node] // whoever is on a call holds the phone line, shared by all identities
 	missing      map[string]int64
+	mesh         bool           // we take part in the Bluetooth mesh
+	near         map[string]int // contacts seen there, and how many hops away
+	offline      bool
 	pruneAt      int64
 	ticks        int
 
@@ -120,7 +125,7 @@ type signal struct {
 func newNode(v vault, l listener, line *atomic.Pointer[Node]) *Node {
 	n := &Node{vault: v, events: l, line: line, fp: fingerprintOf(v.publicKey()), inviteSecret: random(16),
 		blocked: map[string]bool{}, unread: map[string]int{}, settings: map[string]string{}, hidden: map[string]bool{}, leftGroups: map[string]int{},
-		fetches: map[string]*fetch{}, uploads: map[string]*upload{}, dialing: map[string]bool{}, missing: map[string]int64{}, asks: map[int]func(int, string){}}
+		fetches: map[string]*fetch{}, uploads: map[string]*upload{}, dialing: map[string]bool{}, missing: map[string]int64{}, near: map[string]int{}, asks: map[int]func(int, string){}}
 	n.seen.limit, n.deleted.limit = 20000, 2000
 	n.restore()
 	used := map[string]bool{n.face: true}
@@ -194,6 +199,9 @@ func (n *Node) launch() {
 	go n.listen(fromNet, toNet)
 	n.send(1, new(writer).put(n.vault.publicKey()).str(n.paths.socks).str(n.paths.control).str(n.paths.cookie).str(n.paths.listen))
 	n.updateAllowed()
+	if n.mesh {
+		n.later(func() { n.events.radioReset(n) })
+	}
 }
 
 // relaunch starts the transport afresh, for when the system has taken its sockets away.
@@ -236,8 +244,12 @@ func (n *Node) allow(fps []string) {
 func (n *Node) record(id uint64, b []byte)    { n.send(4, new(writer).i64(int64(id)).put(b)) }
 func (n *Node) sendMedia(id uint64, b []byte) { n.send(6, new(writer).i64(int64(id)).put(b)) }
 func (n *Node) closeConn(id uint64)           { n.send(5, new(writer).i64(int64(id))) }
-func (n *Node) updateAllowed()                { n.allow(n.contacts.keys) }
-func (n *Node) reloadTor()                    { n.with(func() { n.send(11, new(writer)) }) }
+func (n *Node) updateAllowed() {
+	n.allow(n.contacts.keys)
+	n.updateMesh()
+}
+
+func (n *Node) reloadTor() { n.with(func() { n.send(11, new(writer)) }) }
 
 // listen handles the transport's events until it ends, then starts another.
 func (n *Node) listen(in *io.PipeReader, own *io.PipeWriter) {
@@ -265,8 +277,8 @@ func (n *Node) listen(in *io.PipeReader, own *io.PipeWriter) {
 			sig, _ := n.vault.sign(digest)
 			n.with(func() { n.send(7, new(writer).i32(id).put(sig)) })
 		case 3:
-			id, fp, kind := uint64(r.i64()), hex.EncodeToString(r.get(32)), r.u8()
-			n.with(func() { n.up(id, fp, kind == 1, kind == 2) })
+			id, fp, kind, nearby := uint64(r.i64()), hex.EncodeToString(r.get(32)), r.u8(), r.u8() == 1
+			n.with(func() { n.up(id, fp, kind == 1, kind == 2, nearby) })
 		case 4:
 			n.down(uint64(r.i64()))
 		case 5:
@@ -275,6 +287,10 @@ func (n *Node) listen(in *io.PipeReader, own *io.PipeWriter) {
 			n.media(uint64(r.i64()), r.get(1<<20))
 		case 8:
 			fp := hex.EncodeToString(r.get(32))
+			if len(r.b) > 0 { // over Bluetooth; tried again when they are next seen
+				n.with(func() { delete(n.dialing, "near:"+fp) })
+				break
+			}
 			n.with(func() {
 				delete(n.dialing, fp)
 				if c := n.contacts.get(fp); c != nil {
@@ -283,6 +299,12 @@ func (n *Node) listen(in *io.PipeReader, own *io.PipeWriter) {
 			})
 		case 9:
 			return
+		case 11:
+			id, b := r.i32(), r.get(1<<16)
+			n.events.radio(n, id, b)
+		case 12:
+			fp, hops := hex.EncodeToString(r.get(32)), int(r.u8())
+			n.sawNearby(fp, hops)
 		case 10:
 			id, status, body := r.i32(), r.i32(), r.get(1<<20)
 			n.with(func() {
@@ -297,7 +319,7 @@ func (n *Node) listen(in *io.PipeReader, own *io.PipeWriter) {
 
 func (n *Node) exited() {
 	n.with(func() {
-		n.conns, n.dialing, n.ready = ordered[*conn]{}, map[string]bool{}, false
+		n.conns, n.dialing, n.near, n.ready = ordered[*conn]{}, map[string]bool{}, map[string]int{}, false
 		for _, f := range n.asks {
 			n.later(func() { f(0, "") })
 		}
@@ -332,7 +354,12 @@ func (n *Node) networkChanged(restartTor bool) {
 
 func (n *Node) torProgress(percent int) {
 	n.with(func() {
-		n.torPercent = percent
+		n.torPercent = percent // -1: Tor hears nothing at all
+		for _, c := range n.conns.all() {
+			if percent < 0 && !c.nearby {
+				n.closeConn(c.id)
+			}
+		}
 		if percent == 100 {
 			for _, c := range n.contacts.all() {
 				c.nextDial, c.delay = 0, 0
@@ -371,7 +398,7 @@ func (n *Node) http(method, url, body string, reply func(int, string)) {
 
 func (n *Node) invite() string {
 	if n.onion == "" {
-		fail("Still getting an address from Tor. Try again in a moment.")
+		fail(pick(n.offline || n.torPercent < 0, "Strata needs the internet once, to make your address. After that, invites work without it.", "Still getting an address from Tor. Try again in a moment."))
 	}
 	b := new(writer).str(n.name).put(n.vault.publicKey()).str(n.onion).raw(n.inviteSecret).b
 	return invitePrefix + base64.RawURLEncoding.EncodeToString(b)
@@ -523,6 +550,13 @@ func (n *Node) remove(chat string) {
 	if c != nil {
 		c.Direct, c.Verified = false, false
 		n.blocked[chat] = true
+		delete(n.settings, "mesh:"+chat)
+		n.newMeshKey() // so that they no longer recognise us nearby; everyone else learns the new one
+		for _, k := range n.conns.all() {
+			if x := n.contacts.get(k.fp); x != nil && !k.guest && k.fp != chat {
+				n.greet(k, x)
+			}
+		}
 	}
 	delete(n.unread, chat)
 	delete(n.hidden, chat)
@@ -581,6 +615,7 @@ func (n *Node) prune() {
 			n.vault.deleteBlob(k.Face)
 		}
 		n.contacts.del(k.FP)
+		delete(n.settings, "mesh:"+k.FP)
 	}
 }
 
@@ -801,7 +836,7 @@ func (n *Node) pump() {
 	t := now()
 	want := map[string]*message{}
 	for _, m := range n.messages {
-		if m.File == nil || !m.File.Wanted || m.File.Gone || m.File.done() || n.conn(m.From) == nil {
+		if m.File == nil || !m.File.Wanted || m.File.Gone || m.File.done() || n.conn(m.From) == nil || n.held(m.From, m.File) {
 			continue
 		}
 		if best := want[m.From]; best == nil || m.File.Size < best.File.Size {
@@ -815,11 +850,15 @@ func (n *Node) pump() {
 	}
 	for from, m := range want {
 		f := n.fetches[from]
-		if f == nil || f.blob != m.File.Blob || t-f.at > stallMs {
+		ahead, patience := window, stallMs
+		if n.isNearby(from) {
+			ahead, patience = 1, 6*stallMs
+		}
+		if f == nil || f.blob != m.File.Blob || t-f.at > patience {
 			f = &fetch{m.File.Blob, m.File.Got, t}
 			n.fetches[from] = f
 		}
-		for f.next < m.File.pieces() && f.next < m.File.Got+window {
+		for f.next < m.File.pieces() && f.next < m.File.Got+ahead {
 			n.reply(from, reliable(tGet, m.ID, new(writer).i32(f.next).b))
 			f.next++
 		}
@@ -912,7 +951,7 @@ func (n *Node) greet(c *conn, k *contact) {
 	} else {
 		w.put(nil)
 	}
-	n.record(c.id, reliable(tHello, "h", w.b))
+	n.record(c.id, reliable(tHello, "h", w.put(n.meshKey()).b))
 	if k.Direct && !k.Accepted && len(k.Secret) == 16 {
 		n.record(c.id, reliable(tPair, "p", new(writer).raw(k.Secret).str(n.name).put(n.vault.publicKey()).str(n.onion).b))
 	}
@@ -941,7 +980,12 @@ func (n *Node) dial(c *contact, at_once bool) {
 	if c != nil && at_once {
 		c.eager = t + 10*60*1000
 	}
-	if c == nil || !n.ready || n.torPercent < 100 || n.anyConn(c.FP) != nil {
+	if c == nil || !n.ready {
+		return
+	}
+	n.dialNearby(c)
+	// The internet is the better way, so look for it even while Bluetooth connects us.
+	if open := n.anyConn(c.FP); !n.internet() || open != nil && !open.nearby {
 		return
 	}
 	if at_once {
@@ -957,11 +1001,11 @@ func (n *Node) dial(c *contact, at_once bool) {
 	n.send(3, new(writer).put(b).str(c.Onion))
 }
 
-func (n *Node) up(id uint64, fp string, outgoing, guest bool) {
+func (n *Node) up(id uint64, fp string, outgoing, guest, nearby bool) {
 	k := n.contacts.get(fp)
-	c := &conn{id: id, fp: fp, outgoing: outgoing, born: now(), guest: k == nil}
+	c := &conn{id: id, fp: fp, outgoing: outgoing, born: now(), guest: k == nil, nearby: nearby}
 	if outgoing {
-		delete(n.dialing, fp)
+		delete(n.dialing, pick(nearby, "near:"+fp, fp))
 	}
 	if k == nil && (n.blocked[fp] || !guest) {
 		n.closeConn(id)
@@ -969,7 +1013,7 @@ func (n *Node) up(id uint64, fp string, outgoing, guest bool) {
 	}
 	if old := n.anyConn(fp); old != nil {
 		// Both sides dialled at once: both keep the one started by the lower key. Otherwise the newest wins.
-		race := old.outgoing != outgoing && c.born-old.born < 30000
+		race := old.outgoing != outgoing && old.nearby == nearby && c.born-old.born < 30000
 		if race && outgoing != (n.fp < fp) {
 			n.closeConn(id)
 			return
@@ -1046,8 +1090,8 @@ func (n *Node) introduce(c *conn, data []byte) {
 		if yes := r.flag(); k.Direct && k.Accepted != yes {
 			k.Accepted = yes
 			n.save()
-			if yes && !c.guest && n.face != "" {
-				n.greet(c, k) // they may see our picture from now on
+			if yes && !c.guest { // from now on they may see our picture and recognise us over Bluetooth
+				n.greet(c, k)
 			}
 		}
 		k.delay = 0
@@ -1058,6 +1102,11 @@ func (n *Node) introduce(c *conn, data []byte) {
 		}
 		if k.Direct && !c.guest && len(r.b) >= 4 {
 			n.faceNews(k, r.get(32))
+		} else if len(r.b) >= 4 {
+			r.get(32)
+		}
+		if len(r.b) >= 4 && !c.guest {
+			n.learnMeshKey(c.fp, r.get(64))
 		}
 		return
 	}
@@ -1354,10 +1403,23 @@ func (n *Node) sendSignal(fp string, record []byte) {
 	n.dial(n.contacts.get(fp), true)
 }
 
+// canCall says why not, before anyone is asked for the microphone.
+func (n *Node) canCall(chat string) {
+	reach := false
+	for _, f := range n.peers(chat) {
+		c := n.conn(f)
+		reach = reach || c != nil && !c.nearby
+	}
+	if !reach && !n.internet() {
+		fail("Calls need the internet. Messages still work over Bluetooth.")
+	}
+}
+
 func (n *Node) startCall(chat string) {
 	if n.call != nil || len(n.peers(chat)) == 0 {
 		return
 	}
+	n.canCall(chat)
 	if !n.line.CompareAndSwap(nil, n) {
 		fail("Finish your other call first.")
 	}
@@ -1419,7 +1481,7 @@ func (n *Node) sendAudio(frame []byte) {
 		}
 		b := new(writer).raw(n.call.tag).i32(n.call.seq).raw(frame).b
 		for _, f := range n.call.joined {
-			if c := n.conn(f); c != nil {
+			if c := n.conn(f); c != nil && !c.nearby {
 				n.sendMedia(c.id, b)
 			}
 		}

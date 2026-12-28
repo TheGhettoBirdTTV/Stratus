@@ -1,4 +1,5 @@
 import AVFoundation
+import Network
 import UIKit
 import UserNotifications
 import WebKit
@@ -49,6 +50,9 @@ final class Screen: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScri
     private var vaultOwner = "", vaultReady = false, vaultQueue: [String] = []
     private var ready = false, invite: String?, wantsCalendar = false, light = false
     private let sound = Sound()
+    private let ble = BLE { line in DispatchQueue.main.async { Core.shared.tell(["t": "radio", "a": line]) } }
+    private let paths = NWPathMonitor()
+    private var online = true
     private static let types = ["html": "text/html", "css": "text/css", "js": "text/javascript", "svg": "image/svg+xml", "woff2": "font/woff2"]
 
     override var preferredStatusBarStyle: UIStatusBarStyle { light ? .darkContent : .lightContent }
@@ -65,6 +69,12 @@ final class Screen: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScri
             view.addSubview(l)
             return
         }
+        paths.pathUpdateHandler = { [weak self] p in DispatchQueue.main.async {
+            guard let self = self, self.online != (p.status == .satisfied) else { return }
+            self.online = p.status == .satisfied
+            Core.shared.tell(["t": "online", "a": self.online ? "1" : "0"])
+        } }
+        paths.start(queue: .main)
         // A web page can only wait for an answer from outside in prompt(), so that is what carries Native.call.
         web = page("window.Native = { call: function (m, a, b) { return prompt('strata', JSON.stringify([m, a, b])); } };")
         web.translatesAutoresizingMaskIntoConstraints = false
@@ -168,6 +178,8 @@ final class Screen: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScri
             if m["talking"] as? Bool == true { sound.talk() } else if m["ringing"] as? Bool == true { sound.stop(); sound.ring(true); if UIApplication.shared.applicationState != .active { notify("Incoming call", "Open Strata to answer", false) } } else { sound.stop() }
             UIDevice.current.isProximityMonitoringEnabled = m["talking"] as? Bool == true
         case "play": if let d = Data(base64Encoded: m["a"] as? String ?? "") { sound.play(d) }
+        case "radio": ble.hear(m["a"] as? String ?? "")
+        case "askBluetooth": UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
         case "speaker": sound.speaker(m["on"] as? Bool == true)
         case "news": if UIApplication.shared.applicationState != .active { notify(m["title"] as? String ?? "", text, m["calendar"] != nil) }
         case "reminders": plan(m["list"] as? [[String: Any]] ?? [])

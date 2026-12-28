@@ -70,7 +70,7 @@ func (a *app) run(t *tls.Conn, outgoing bool) {
 			}
 		})
 	}
-	a.emit(evUp, new(msg).u64(c.id).put(fp[:]).u8(out))
+	a.emit(evUp, new(msg).u64(c.id).put(fp[:]).u8(out).u8(c.nearby()))
 	go c.write()
 	c.read()
 	c.close()
@@ -81,6 +81,14 @@ func (a *app) run(t *tls.Conn, outgoing bool) {
 	}
 	a.mu.Unlock()
 	a.emit(evDown, new(msg).u64(c.id))
+}
+
+// nearby is 1 for a connection over the Bluetooth mesh.
+func (c *conn) nearby() byte {
+	if _, ok := c.t.NetConn().(*stream); ok {
+		return 1
+	}
+	return 0
 }
 
 func (c *conn) isGuest() bool {

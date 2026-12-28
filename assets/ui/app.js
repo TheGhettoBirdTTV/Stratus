@@ -48,7 +48,7 @@
     micoff: "M12 15a3.500 3.500 0 0 0 3.500-3.500v-5a3.500 3.500 0 0 0-7 0v5A3.500 3.500 0 0 0 12 15zM5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3.500M4 4l16 16",
     speaker: "M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11", down: "M5 9l7 7 7-7",
     money: "M4 7.500A1.500 1.500 0 0 1 5.500 6h13A1.500 1.500 0 0 1 20 7.500v9a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 4 16.500zM12 14.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5zM7 12h.01M17 12h.01",
-    calendar: "M5.500 5.500h13A1.500 1.500 0 0 1 20 7v11.500a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 4 18.500V7a1.500 1.500 0 0 1 1.500-1.500zM4 10.500h16M8.500 3.500v4M15.500 3.500v4", next: "M9 5l7 7-7 7",
+    blue: "M7 7.500l10 9L12 21V3l5 4.500-10 9", calendar: "M5.500 5.500h13A1.500 1.500 0 0 1 20 7v11.500a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 4 18.500V7a1.500 1.500 0 0 1 1.500-1.500zM4 10.500h16M8.500 3.500v4M15.500 3.500v4", next: "M9 5l7 7-7 7",
     check: "M12 20.500a8.500 8.500 0 1 0 0-17 8.500 8.500 0 0 0 0 17zM8.300 12.300l2.600 2.600 4.900-5.200", heart: "M12 20s-7.500-4.600-7.500-10A4.200 4.200 0 0 1 12 7.300 4.200 4.200 0 0 1 19.500 10c0 5.400-7.500 10-7.500 10z",
     play: "M8 5.500v13l11-6.500z", pause: "M8.500 5.500v13M15.500 5.500v13", bin: "M5 7h14M10 7V4.500h4V7M6.500 7l.8 12.500h9.400L17.500 7M10.200 10.500v5.500M13.800 10.500v5.500",
     file: "M13.500 3.500H7A1.500 1.500 0 0 0 5.500 5v14A1.500 1.500 0 0 0 7 20.500h10a1.500 1.500 0 0 0 1.500-1.500V8.500zM13.500 3.500v5h5", save: "M12 4v11.500M7.500 11.500L12 16l4.500-4.500M5 20h14",
@@ -189,21 +189,22 @@
     return {
       el: el, update: function () {
         onAir(air);
-        var due = P.today(), s = JSON.stringify([state.pic, state.chats, state.requests, state.ready, state.tor, state.identities, new Date().toDateString(), due]);
+        var due = P.today(), s = JSON.stringify([state.pic, state.chats, state.requests, state.ready, state.tor, state.internet, state.bluetooth, state.identities, new Date().toDateString(), due]);
         if (s === sig) return;
         sig = s;
         fill(me, stone(state.fp, false, state.pic), others() ? h("span", { cls: "nudge", "aria-label": "Something new for another identity" }) : null);
         fill(cal, icon("calendar"), due ? h("span", { cls: "count" }, due) : null);
         fill(as, several() ? "as " + state.name : null);
         var rows = [];
-        if (!state.ready) rows.push(h("div", { cls: "linkup" }, h("div", { cls: "small dim" }, "Connecting. The first time can take a minute."), meter(state.tor)));
+        if (!state.internet) rows.push(offline());
+        else if (!state.ready) rows.push(h("div", { cls: "linkup" }, h("div", { cls: "small dim" }, "Connecting. The first time can take a minute."), meter(state.tor)));
         state.requests.forEach(function (r) {
           rows.push(h("div", { cls: "ask" }, h("div", { cls: "who" }, face(r.fp), h("div", {}, h("div", { cls: "name" }, r.name), h("div", { cls: "small dim" }, "Has your invite and wants to connect"))),
             h("div", { cls: "row" }, btn("Decline", function () { api("decline", r.fp); load(); }), btn("Accept", function () { api("accept", r.fp); load(); }, "main"))));
         });
         var all = state.chats.filter(function (c) { return !c.hidden; }).sort(function (a, b) { return b.time - a.time; });
         all.forEach(function (c) {
-          var last = c.text ? (c.note ? "" : c.mine ? "You: " : c.group ? c.from + ": " : "") + W.describe(c.text) : !c.accepted ? "Waiting for them to accept" : c.group ? c.size + " people" : c.online ? "Connected. Say hello" : "Say hello";
+          var last = c.text ? (c.note ? "" : c.mine ? "You: " : c.group ? c.from + ": " : "") + W.describe(c.text) : !c.accepted ? "Waiting for them to accept" : c.group ? c.size + " people" : c.nearby ? "Connected over Bluetooth. Say hello" : c.online ? "Connected. Say hello" : "Say hello";
           var row = h("button", { cls: "chat" + (c.unread ? " new" : ""), on: function () { push(talk(c.id)); } }, face(c.id, c.group, c.pic),
             h("div", { cls: "mid" }, h("div", { cls: "name" }, h("span", {}, c.name)), h("div", { cls: "last" }, last)),
             h("div", { cls: "side" }, c.time ? shortTime(c.time) : "", c.unread ? h("div", {}, h("span", { cls: "count" }, c.unread > 99 ? "99+" : c.unread)) : null));
@@ -218,6 +219,16 @@
       }
     };
   }
+  /** What the Bluetooth backup is doing, in a few words. */
+  function blueState() {
+    var b = state.bluetooth;
+    return !b.on ? "Off" : b.state === "off" ? "Bluetooth is switched off on this " + here() : b.state === "denied" ? "Strata is not allowed to use Bluetooth" : b.state === "none" ? "This " + here() + " cannot do it" : b.state === "on" ? "On" : "Starting";
+  }
+  function offline() {
+    var b = state.bluetooth, fine = b.on && b.state === "on";
+    var text = fine ? b.near ? "Using Bluetooth. " + (b.near === 1 ? "1 person you know is" : b.near + " people you know are") + " within reach." : "Using Bluetooth. Looking for people you know." : !b.on ? "The Bluetooth backup is off." : blueState() + ".";
+    return h("div", { cls: "offline" }, icon("blue"), h("div", { cls: "grow" }, h("b", {}, "No internet"), h("div", { cls: "small" }, text)), !b.on || b.state === "denied" || b.state === "off" ? btn(b.state === "denied" ? "Allow" : "Turn on", function () { api("set", "bluetooth", ""); load(); }, "slim") : null);
+  }
   /** People and groups, including those whose chat was deleted. */
   function everyone() {
     var el = screen(), body = h("div", { cls: "scroll" }), sig = "";
@@ -229,7 +240,7 @@
         sig = s;
         fill(body, state.chats.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (c) {
           return h("button", { cls: "chat", on: function () { goChat(c.id); } }, face(c.id, c.group, c.pic), h("div", { cls: "mid" }, h("div", { cls: "name" }, h("span", {}, c.name)),
-            h("div", { cls: "last" }, c.group ? c.size + " people" : !c.accepted ? "Waiting for them to accept" : c.online ? "Connected" : "Not connected right now")));
+            h("div", { cls: "last" }, c.group ? c.size + " people" : !c.accepted ? "Waiting for them to accept" : c.nearby ? "Connected over Bluetooth" : c.online ? "Connected" : "Not connected right now")));
         }));
       }
     };
@@ -332,7 +343,7 @@
         sig = s;
         callBtn.style.visibility = c.accepted && !c.out && !state.call ? "" : "hidden";
         var here = c.group ? c.members.filter(function (m) { return m.online && !m.me; }).length : 0;
-        var status = c.out ? "You are not in this group" : c.group ? (here ? here + " of " + (c.members.length - 1) + " connected" : c.members.length + " people") : !c.accepted ? "Waiting for them to accept" : c.online ? "Connected" : "Not connected right now";
+        var status = c.out ? "You are not in this group" : c.group ? (here ? here + " of " + (c.members.length - 1) + " connected" : c.members.length + " people") : !c.accepted ? "Waiting for them to accept" : c.nearby ? "Connected over Bluetooth" : c.online ? "Connected" : "Not connected right now";
         fill(who, face(id, c.group, c.pic), h("div", {}, h("div", { cls: "name" }, c.name), h("div", { cls: "small dim" }, status)));
         write.style.display = c.out || recBar ? "none" : "";
         gone.style.display = c.out ? "" : "none";
@@ -367,7 +378,7 @@
   }
   // ---- photos, voice messages and files in a chat ----
   function bytes(n) { return n < 1000 ? n + " B" : n < 1e6 ? Math.round(n / 1000) + " KB" : (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + " MB"; }
-  function fileState(f) { return f.gone ? "No longer available" : f.done ? bytes(f.size) : f.wanted ? "Downloading, " + f.part + "% of " + bytes(f.size) : f.part ? "Paused at " + f.part + "% of " + bytes(f.size) : "Tap to download, " + bytes(f.size); }
+  function fileState(f) { return f.gone ? "No longer available" : f.done ? bytes(f.size) : f.held && f.wanted ? "Waits for the internet, " + bytes(f.size) : f.wanted ? "Downloading, " + f.part + "% of " + bytes(f.size) : f.part ? "Paused at " + f.part + "% of " + bytes(f.size) : "Tap to download, " + bytes(f.size); }
   function toggle(f) { if (f.gone) { toast("The sender no longer has this"); return; } api("download", f.blob, f.wanted ? 0 : 1); load(); }
 
   function fileBubble(m) {
@@ -721,7 +732,7 @@
     }
     return {
       el: el, update: function () {
-        var s = JSON.stringify([state.pic, state.name, state.look, state.icon, state.ready, state.tor, state.identities.length]);
+        var s = JSON.stringify([state.pic, state.name, state.look, state.icon, state.ready, state.tor, state.identities.length, state.internet, state.bluetooth]);
         if (s === sig) return;
         sig = s;
         fill(body, h("button", { cls: "big", "aria-label": "Your picture", on: pictureSheet }, stone(state.fp, false, state.pic)), h("h1", { cls: "center" }, state.name),
@@ -734,6 +745,10 @@
           h("div", { cls: "block" }, h("h2", {}, "Your safety code"), h("p", { cls: "dim small" }, "Read this to a friend so they can check it is really you."), digits(state.fp)),
           h("div", { cls: "block" }, h("h2", {}, "Your invite"), h("p", { cls: "dim small" }, "If your invite reached the wrong people, make a new one. The old one stops working and your contacts stay."),
             btn("Make a new invite", function () { attempt(function () { api("resetInvite"); toast("Your old invite no longer works"); }); }, "wide")),
+          h("div", { cls: "block" }, h("h2", {}, "Bluetooth backup"), h("button", { cls: "item" + (state.bluetooth.on ? " on" : ""), role: "checkbox", "aria-checked": String(state.bluetooth.on), "aria-label": "Bluetooth backup", on: function () { api("set", "bluetooth", state.bluetooth.on ? "off" : ""); load(); } },
+            h("div", { cls: "grow" }, blueState(), state.bluetooth.on && state.bluetooth.near ? h("div", { cls: "small dim" }, state.bluetooth.near + (state.bluetooth.near === 1 ? " person" : " people") + " you know within reach") : null), h("span", { cls: "tick" }, icon("tick"))),
+            state.bluetooth.on && (state.bluetooth.state === "denied" || state.bluetooth.state === "off") ? btn(state.bluetooth.state === "off" ? "Turn Bluetooth on" : "Allow Bluetooth", function () { api("set", "bluetooth", ""); load(); }, "wide") : null,
+            h("p", { cls: "dim small" }, "Your messages use it only when there is no internet. The rest of the time this " + here() + " helps carry other people's, sealed so that it cannot read them or tell who they are for. It takes some battery. Calls and files over 1 MB wait for the internet.")),
           h("div", { cls: "block" }, h("h2", {}, "How private is this?"), h("p", { cls: "dim small" }, "Everything is encrypted between your phones and travels through the Tor network, so nobody you talk to can see your IP address. That adds a short delay to calls. " +
             (state.ready ? "You are connected now." : "Connecting now: " + state.tor + "%.")),
             h("p", { cls: "dim small" }, "Strata has not been checked by outside security experts yet.")),

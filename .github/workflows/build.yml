@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish on the Releases page, such as 0.8.1. Leave empty to only build and test.
+        description: Version to publish on the Releases page, such as 0.9.0. Leave empty to only build and test.
         default: ''
 concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
 permissions:
@@ -39,6 +39,17 @@ jobs:
         with: { node-version: 22 }
       - run: ci/tor-bundle.sh ${{ matrix.tor }} desktop/bin/${{ matrix.dir }}
       - run: cd native/net && go vet ./... && go test ./... && GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -trimpath -ldflags '-s -w' -o ../../desktop/bin/${{ matrix.dir }}/strata-core${{ matrix.goos == 'windows' && '.exe' || '' }} ./desktop
+      - name: Build the Bluetooth radio
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            VS="$("$(cygpath "$PROGRAMFILES (x86)")/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath)"
+            printf '@call "%s\\VC\\Auxiliary\\Build\\vcvars64.bat"\r\ncl /nologo /std:c++20 /EHsc /O2 /MT /W3 desktop\\ble\\windows.cpp /Fe:desktop\\bin\\${{ matrix.dir }}\\strata-ble.exe windowsapp.lib\r\n' "$VS" > ble.bat
+            MSYS2_ARG_CONV_EXCL='*' cmd.exe /c ble.bat
+          else swiftc -O -target "$(uname -m)-apple-macos12.0" ios/Strata/BLE.swift desktop/ble/main.swift -o desktop/bin/${{ matrix.dir }}/strata-ble -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker desktop/ble/Info.plist
+          fi
+          # These machines have no Bluetooth to test with. It must at least start, and say so.
+          (echo on; sleep 8; echo off; sleep 1) | desktop/bin/${{ matrix.dir }}/strata-ble* | tee said.txt || true
+          grep -q '^state ' said.txt
       - run: cd desktop && npm ci && node node_modules/electron/install.js && npx electron-builder --publish never ${{ matrix.flags }}
         env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
       - name: Run two copies against each other over the real Tor network

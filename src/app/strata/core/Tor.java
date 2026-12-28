@@ -149,7 +149,7 @@ public final class Tor {
         process = p;
         if (!running) p.destroy();
         Thread dog = new Thread(new Runnable() { public void run() {
-            try { Thread.sleep(PATIENCE_MS); if (percent < 100) p.destroy(); } catch (InterruptedException ignored) { }
+            try { Thread.sleep(PATIENCE_MS); if (percent >= 0 && percent < 100) p.destroy(); } catch (InterruptedException ignored) { }
         } }, "strata-tor-watch");
         dog.setDaemon(true);
         dog.start();
@@ -157,6 +157,9 @@ public final class Tor {
             for (String line; (line = in.readLine()) != null; ) {
                 Matcher m = BOOT.matcher(line);
                 if (m.find()) progress(Integer.parseInt(m.group(1)));
+                // A Wi-Fi with nothing behind it looks connected. Tor notices, and says so in these words.
+                else if (percent == 100 && line.contains("has not observed any network activity")) progress(-1);
+                else if (percent == -1 && line.contains("now sees network activity")) progress(100);
             }
         } finally {
             dog.interrupt();

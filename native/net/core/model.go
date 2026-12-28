@@ -20,6 +20,7 @@ type contact struct {
 	FaceHash []byte
 	eager    int64 // until then we are trying hard to reach them
 	nextDial int64
+	nextNear int64
 	delay    int64
 }
 
@@ -128,6 +129,7 @@ type conn struct {
 	outgoing bool
 	guest    bool
 	hello    bool
+	nearby   bool // over Bluetooth
 }
 
 type call struct {

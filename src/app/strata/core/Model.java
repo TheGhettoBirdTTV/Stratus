@@ -18,7 +18,7 @@ public final class Model {
         byte[] faceHash = new byte[0];
         /** Until then we are trying hard to reach them: the user has just done something that needs it. */
         long eager;
-        long nextDial, delay;
+        long nextDial, delay, nextNear;
     }
 
     public static final class Group {
@@ -123,6 +123,8 @@ public final class Model {
         long id, born;
         String fp;
         boolean outgoing, guest, hello;
+        /** Over Bluetooth. */
+        boolean nearby;
     }
 
     public static final class Call {

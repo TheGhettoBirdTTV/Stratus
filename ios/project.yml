@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.8.1"
-    CURRENT_PROJECT_VERSION: "10"
+    MARKETING_VERSION: "0.9.0"
+    CURRENT_PROJECT_VERSION: "11"
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_BITCODE: "NO"
     ENABLE_USER_SCRIPT_SANDBOXING: "NO"
@@ -26,6 +26,8 @@ targets:
       - { sdk: libresolv.tbd }
       - { sdk: CoreFoundation.framework }
       - { sdk: Security.framework }
+      - { sdk: CoreBluetooth.framework }
+      - { sdk: Network.framework }
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.strata.ios
@@ -40,12 +42,13 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: { UIColorName: Launch }
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, bluetooth-central, bluetooth-peripheral]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: true
         NSMicrophoneUsageDescription: For calls and voice messages.
         NSCameraUsageDescription: For scanning invites and taking photos.
+        NSBluetoothAlwaysUsageDescription: To reach people nearby when there is no internet, and to help carry their messages.
         NSFaceIDUsageDescription: To unlock your wallet.
         NSPhotoLibraryAddUsageDescription: To save pictures you choose to keep.
         CFBundleURLTypes: [{ CFBundleURLName: app.strata.invite, CFBundleURLSchemes: [strata] }]

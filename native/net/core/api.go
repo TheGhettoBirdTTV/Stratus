@@ -25,6 +25,8 @@ type platform interface {
 	confirm(who *profile, why string, fresh bool, done func(secret, problem string))
 	engine(who *profile, job, op, args, phrase string)
 	push(script string)
+	bluetooth()
+	radioState() string
 }
 
 // api is everything the screens can see or do, as JSON.
@@ -104,6 +106,7 @@ func (a *api) do(method, x, y string) (out obj) {
 		if a.p.onCall() != nil {
 			fail("Finish your other call first.")
 		}
+		n.with(func() { n.canCall(x) })
 		a.phone.withMic(func() {
 			defer func() { recover() }() // a call came in first
 			n.with(func() { n.startCall(x) })
@@ -125,10 +128,14 @@ func (a *api) do(method, x, y string) (out obj) {
 		a.p.switchTo(x)
 		return nil
 	case "newIdentity":
-		icon, count := n.setting("icon"), len(a.p.all())
+		icon, blue, count := n.setting("icon"), n.setting("bluetooth"), len(a.p.all())
 		p := a.p.add(x)
 		// A different look by default, so it is obvious who you are being.
-		p.node.with(func() { p.node.set("look", looks[count%len(looks)]); p.node.set("icon", icon) })
+		p.node.with(func() {
+			p.node.set("look", looks[count%len(looks)])
+			p.node.set("icon", icon)
+			p.node.set("bluetooth", blue)
+		})
 		return nil
 	case "erase":
 		a.p.erase(x)
@@ -157,7 +164,17 @@ func (a *api) do(method, x, y string) (out obj) {
 		a.phone.tell("mic", obj{})
 		return nil
 	case "set":
-		if x == "wallet" {
+		if x == "wallet" || privateSetting(x) {
+			return nil
+		}
+		if x == "bluetooth" {
+			for _, p := range a.p.all() {
+				p.node.with(func() { p.node.set(x, y) })
+			}
+			a.phone.bluetooth()
+			if s := a.phone.radioState(); y == "" && (s == "denied" || s == "off") {
+				a.phone.tell("askBluetooth", obj{"state": s})
+			}
 			return nil
 		}
 		if x == "icon" {
@@ -188,6 +205,7 @@ func (a *api) do(method, x, y string) (out obj) {
 		case "resetInvite":
 			n.inviteSecret = random(16)
 			n.save()
+			n.updateMesh()
 			out = obj{"text": n.invite()}
 		case "readInvite":
 			c := n.readInvite(x)
@@ -210,6 +228,9 @@ func (a *api) do(method, x, y string) (out obj) {
 		case "set":
 			n.set(x, y)
 		case "get":
+			if privateSetting(x) {
+				fail("Unknown action")
+			}
 			out = obj{"value": n.settings[x]}
 		case "begin":
 			out = obj{"blob": n.beginFile()}
@@ -473,14 +494,14 @@ func (a *api) state() obj {
 			requests = append(requests, obj{"fp": c.FP, "name": c.Name})
 		}
 		out = obj{"locked": false, "device": a.device, "name": n.name, "fp": n.fp, "pic": n.face, "tor": n.torPercent, "ready": n.isReady(), "look": n.settings["look"], "wallet": n.settings["wallet"] != "",
-			"icon": n.settings["icon"], "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now}
+			"icon": n.settings["icon"], "internet": !n.offline && n.torPercent >= 0, "bluetooth": obj{"on": n.settings["bluetooth"] != "off", "state": a.phone.radioState(), "near": len(n.near)}, "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now}
 	})
 	return out
 }
 
 func (n *Node) summary(id, name string, g *group, c *contact, m *message) obj {
 	s := obj{"id": id, "pic": n.faceOf(id), "name": name, "group": g != nil, "out": g != nil && g.Out, "admin": g != nil && g.Admin == n.fp && len(g.Members) > 1, "size": 0,
-		"online": g == nil && n.conn(id) != nil, "accepted": c == nil || c.Accepted, "verified": c != nil && c.Verified, "unread": n.unread[id], "hidden": n.hidden[id],
+		"online": g == nil && n.conn(id) != nil, "nearby": n.isNearby(id), "accepted": c == nil || c.Accepted, "verified": c != nil && c.Verified, "unread": n.unread[id], "hidden": n.hidden[id],
 		"text": preview(m), "time": 0, "mine": false, "note": false, "from": ""}
 	if g != nil {
 		s["size"] = len(g.Members)
@@ -509,7 +530,7 @@ func (a *api) chat(n *Node, id string) obj {
 		}
 	}
 	return obj{"id": id, "pic": n.faceOf(id), "name": n.title(id), "group": g != nil, "out": g != nil && g.Out, "admin": g != nil && g.Admin == n.fp, "members": members,
-		"online": g == nil && n.conn(id) != nil, "accepted": c == nil || c.Accepted, "verified": c != nil && c.Verified, "plans": a.plans(n, id), "messages": messages}
+		"online": g == nil && n.conn(id) != nil, "nearby": n.isNearby(id), "accepted": c == nil || c.Accepted, "verified": c != nil && c.Verified, "plans": a.plans(n, id), "messages": messages}
 }
 
 func (a *api) plans(n *Node, chat string) []obj {
@@ -618,5 +639,5 @@ func (n *Node) fileView(m *message) any {
 		part = sum / max(1, started)
 	}
 	return obj{"blob": f.Blob, "kind": f.Kind, "name": f.Name, "size": f.Size, "w": f.W, "h": f.H, "ms": f.Ms, "wave": hex.EncodeToString(f.Wave), "thumb": imageType(f.Thumb) != "",
-		"done": f.done(), "wanted": f.Wanted, "gone": f.Gone, "part": part, "missing": len(f.Missing)}
+		"done": f.done(), "wanted": f.Wanted, "held": m.From != n.fp && n.held(m.From, f), "gone": f.Gone, "part": part, "missing": len(f.Missing)}
 }

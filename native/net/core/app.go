@@ -3,10 +3,12 @@ package core
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,6 +34,7 @@ type App struct {
 	planned string
 	quit    chan struct{}
 	pulse   *time.Timer
+	radioOn string // what the radio last said: on, off, denied, none, or nothing yet
 }
 
 func (a *App) emit(kind string, m obj) { m["t"] = kind; b, _ := json.Marshal(m); a.Emit(b) }
@@ -58,6 +61,7 @@ func (a *App) Start() error {
 	if err := p.start(); err != nil {
 		return err
 	}
+	a.bluetooth()
 	go func() {
 		for {
 			select {
@@ -127,6 +131,14 @@ func (a *App) Handle(message []byte) {
 		a.sound.mic(pcm)
 	case "save": // writes a decrypted copy where the user chose
 		go func() { reply(obj{"ok": a.saveTo(q.Who, q.A, q.B)}) }()
+	case "online": // whether there is any network at all
+		go func() {
+			for i, x := range a.api.p.all() {
+				x.node.setOnline(q.A == "1", i == 0)
+			}
+		}()
+	case "radio": // what the Bluetooth radio reports: "up LINK SIZE", "data LINK HEX", "down LINK", "state WORD"
+		a.radioSaid(q.A)
 	case "network":
 		go func() {
 			for i, x := range a.api.p.all() {
@@ -267,6 +279,68 @@ func (a *App) handOver() {
 		a.emit("reminders", obj{"list": l})
 	}
 }
+
+// ---- the Bluetooth radio, which is outside: we say "on", "off", "send LINK HEX" and "close LINK" ----
+
+func (a *App) radioSaid(line string) {
+	f := strings.Fields(line)
+	if len(f) < 2 {
+		return
+	}
+	if line == "state restart" { // the radio program stopped by itself
+		a.api.p.useMesh(false)
+		a.bluetooth()
+		return
+	}
+	if f[0] == "state" {
+		a.mu.Lock()
+		a.radioOn = f[1]
+		a.mu.Unlock()
+		a.changed()
+		return
+	}
+	n := a.api.p.current().node
+	id, _ := strconv.Atoi(f[1])
+	switch {
+	case f[0] == "up" && len(f) == 3:
+		mtu, _ := strconv.Atoi(f[2])
+		n.radio(1, id, mtu, nil)
+	case f[0] == "data" && len(f) == 3:
+		b, _ := hex.DecodeString(f[2])
+		n.radio(2, id, 0, b)
+	case f[0] == "down":
+		n.radio(3, id, 0, nil)
+	}
+}
+
+func (a *App) radio(from *Node, link int, data []byte) {
+	if from != a.api.p.current().node {
+		return
+	}
+	if len(data) == 0 {
+		a.emit("radio", obj{"a": "close " + strconv.Itoa(link)})
+	} else {
+		a.emit("radio", obj{"a": "send " + strconv.Itoa(link) + " " + hex.EncodeToString(data)})
+	}
+}
+
+func (a *App) radioReset(from *Node) {
+	if from == a.api.p.current().node {
+		a.emit("radio", obj{"a": "off"})
+		a.emit("radio", obj{"a": "on"})
+	}
+}
+
+// bluetooth follows the setting, which is on unless the user turned it off.
+func (a *App) bluetooth() {
+	on := a.api.p.current().node.setting("bluetooth") != "off"
+	a.api.p.useMesh(on)
+	if !on {
+		a.emit("radio", obj{"a": "off"})
+	}
+}
+
+func (a *App) radioState() string { a.mu.Lock(); defer a.mu.Unlock(); return a.radioOn }
 
 // ---- platform ----
 

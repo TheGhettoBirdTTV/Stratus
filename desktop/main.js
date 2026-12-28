@@ -1,7 +1,7 @@
 'use strict';
 // The Mac and Windows app. It draws assets/ui, runs the core (native/net/desktop) as a program beside it, and does what
 // only the computer can: windows, notifications, sound, files and keeping one key safe. No page here can reach any network.
-const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, powerMonitor, protocol, safeStorage, session, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, powerMonitor, protocol, safeStorage, session, shell, systemPreferences } = require('electron');
 const { spawn } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
 
@@ -45,10 +45,37 @@ function startCore() {
     for (let at; (at = b.indexOf(10)) >= 0; b = b.subarray(at + 1)) { rest.push(b.subarray(0, at)); const line = Buffer.concat(rest).toString(); rest = []; heard(JSON.parse(line)); }
     if (b.length) rest.push(b);
   });
+  const net = () => tell({ t: 'online', a: online() ? '1' : '0' });
+  net();
+  setInterval(net, 5000);
   core.on('error', () => fatal('The heart of Strata is missing. Install it again.'));
   core.on('exit', () => { if (!quitting) fatal('Strata stopped unexpectedly. Open it again.'); });
 }
 function fatal(text) { quitting = true; dialog.showErrorBox('Strata', text); app.exit(1); }
+
+/** A computer always has a loopback address, and some have addresses of virtual machines. Neither gets anyone online. */
+function online() { return !(DEV && DEV.offline && fs.existsSync(DEV.offline)) && Object.entries(os.networkInterfaces()).some(([n, l]) => !/^(vEthernet \((Default|WSL)|vmnet|VMware|VirtualBox|vboxnet|bridge|docker|awdl|llw|utun)/i.test(n) && l.some((i) => !i.internal && !/^(fe80|169\.254)/.test(i.address))); }
+
+// ---- Bluetooth: a small program of its own, because Electron cannot be found by others. It speaks the lines of the core. ----
+let ble, bleTries = 0;
+function radio(said) {
+  if (!ble && said !== 'on') return;
+  if (!ble) {
+    const heard = (line) => tell({ t: 'radio', a: line });
+    const p = ble = spawn(DEV && DEV.ble || path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, 'bin'), app.isPackaged ? 'bin' : '', 'strata-ble' + (WINDOWS ? '.exe' : '')), [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    let rest = '';
+    p.stdout.on('data', (b) => { const l = (rest + b).split(/\r?\n/); rest = l.pop(); l.forEach(heard); });
+    p.stdin.on('error', () => {});
+    p.on('error', () => { if (ble === p) ble = null; heard('state none'); });
+    p.on('exit', () => {
+      if (ble !== p || quitting) return;
+      ble = null;
+      // The core forgets its links when it says "on" again; ask it to, a few times at most.
+      if (bleTries++ < 3) setTimeout(() => tell({ t: 'radio', a: 'state restart' }), 5000); else heard('state none');
+    });
+  }
+  ble.stdin.write(said + '\n');
+}
 
 const run = (script) => { if (ready && win && !win.isDestroyed()) win.webContents.executeJavaScript(script).catch(() => {}); };
 const say = (text) => run('app.say(' + JSON.stringify(text) + ')');
@@ -60,6 +87,8 @@ function heard(m) {
     case 'line': line(m); break;
     case 'play': if (audio && !audio.isDestroyed()) audio.webContents.send('play', Buffer.from(m.a, 'base64')); break;
     case 'news': news(m); break;
+    case 'radio': radio(m.a); break;
+    case 'askBluetooth': shell.openExternal(MAC ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth' : 'ms-settings:bluetooth'); break;
     case 'push': run(m.script); break;
     case 'copy': clipboard.writeText(m.text); break;
     case 'share': clipboard.writeText(m.text); say('Copied. Paste it into a message, email or chat to send it.'); break;
@@ -191,7 +220,7 @@ app.on('second-instance', (e, argv) => invited(argv.find((a) => a.startsWith('st
 app.on('open-url', (e, url) => { e.preventDefault(); if (app.isReady()) invited(url); else invite = url; });
 app.on('activate', openWindow);
 app.on('window-all-closed', () => {});
-app.on('before-quit', () => { quitting = true; if (core) core.stdin.end(); });
+app.on('before-quit', () => { quitting = true; if (core) core.stdin.end(); if (ble) ble.stdin.end(); });
 
 app.whenReady().then(() => {
   const ui = path.join(inside, 'assets', 'ui');

@@ -19,6 +19,21 @@ This describes the Android app. The others work the same way, except where [the 
 - It cannot connect where Tor itself is blocked. Bridges are not supported.
 - There is no push service. The other phone must be on with Strata running; messages wait on yours until then.
 
+## Bluetooth backup
+
+- With no internet at all, the chat list says **No internet** and Strata looks for people nearby. Chats then say **Connected over Bluetooth**.
+- Messages, voice messages, photos up to 1 MB, tasks and meetings work. Calls, larger files and the wallet wait for the internet.
+- It reaches further than your own Bluetooth: up to seven hops, through any devices running Strata, also strangers'. They pass on
+  sealed packets and cannot read them or tell who they are for. Yours does the same for others, by default and also while you are online.
+- There has to be a complete chain of devices at that moment. Nobody in between keeps a message for later; it waits on your phone.
+- Your contacts recognise your device once you have connected over the internet with version 0.9 or later at both ends. A new person can also scan your
+  invite with no internet, if your Strata has been online at least once.
+- Only the identity on screen takes part, so that nobody nearby can tell that two identities share a device.
+- Strata also switches when a Wi-Fi is connected but leads nowhere. Noticing that can take a few minutes.
+- Turn it off under **Profile and settings, Bluetooth backup**. That also stops your device from helping others.
+- **Permissions:** Android 12 and newer ask for "Nearby devices". Android 8 to 11 guard Bluetooth with the location permission, and location must be
+  switched on for it to work; Strata never reads your location. iPhone, Mac and Windows ask for Bluetooth or have a switch for it in their settings.
+
 ## Several identities
 - Tap your stone, then **Add an identity**: up to five, each with its own key, address, invite, contacts, chats, files and look.
   Switch the same way. All of them stay reachable; a dot shows when another one has something new.
@@ -121,6 +136,10 @@ To cut someone off, use **Block and delete** or **Leave group**.
   but no real strength. They are gone.
 
 ## What it does not protect against
+
+- **People within Bluetooth range** can tell that a device here runs Strata, and roughly how much it sends. They cannot tell whose it is or what it says.
+  Your contacts can, and so can anyone who holds your current invite; **Make a new invite** ends that for the old one, and blocking someone changes the codes.
+  Someone nearby can also disturb the radio or flood it. If being noticed is a danger, turn the backup off.
 - It has **not been independently audited**. Do not rely on it where a failure could endanger someone.
 - A compromised or unlocked phone, or a swapped invite if you skip the safety code.
 - Your internet provider or Wi-Fi owner can tell that you use Tor, but not that it is Strata or who you talk to.

@@ -24,6 +24,8 @@ public final class Api {
         void askMic();
         /** Offers the installed app itself to someone nearby or through another app. */
         void shareApp();
+        /** Asks for the permission Bluetooth needs, if it is missing. */
+        void askBluetooth();
         /** Lets the user choose where to put a decrypted copy. */
         void save(String blob, String name, String mime);
         boolean locked();
@@ -68,6 +70,7 @@ public final class Api {
                     final String chat = a;
                     final Node n = node();
                     if (profiles.onCall() != null) throw new IllegalStateException("Finish your other call first.");
+                    n.canCall(chat);
                     phone.withMic(new Runnable() { public void run() { try { n.startCall(chat); } catch (IllegalStateException e) { /* a call came in first */ } } });
                     break;
                 }
@@ -75,12 +78,13 @@ public final class Api {
                 case "hangup": { Profiles.Profile p = profiles.onCall(); if (p != null) p.node.hangUp(); break; }
                 case "switch": profiles.switchTo(a); break;
                 case "newIdentity": {
-                    String icon = node().setting("icon");
+                    String icon = node().setting("icon"), blue = node().setting("bluetooth");
                     int n = profiles.all().size();
                     Profiles.Profile p = profiles.add(a);
                     // A different look by default, so it is obvious who you are being.
                     p.node.setSetting("look", LOOKS[n % LOOKS.length]);
                     p.node.setSetting("icon", icon);
+                    p.node.setSetting("bluetooth", blue);
                     break;
                 }
                 case "erase": profiles.erase(a); break;
@@ -89,7 +93,13 @@ public final class Api {
                 case "share": phone.share(a); break;
                 case "copy": phone.copy(a); break;
                 case "set":
-                    if (a.equals("wallet")) break;
+                    if (a.equals("wallet") || a.startsWith("mesh")) break;
+                    if (a.equals("bluetooth")) {
+                        for (Profiles.Profile p : profiles.all()) p.node.setSetting(a, b);
+                        profiles.bluetooth();
+                        if (b.isEmpty()) phone.askBluetooth();
+                        break;
+                    }
                     if (!a.equals("icon")) { node().setSetting(a, b); break; }
                     for (Profiles.Profile p : profiles.all()) p.node.setSetting(a, b);
                     phone.icon(b);
@@ -114,7 +124,9 @@ public final class Api {
                 case "groupRemove": node().removeFromGroup(a, b); break;
                 case "groupAdmin": node().makeAdmin(a, b); break;
                 case "picture": node().setFace(a.isEmpty() ? null : Base64.getDecoder().decode(a)); break;
-                case "get": return obj("value", node().setting(a));
+                case "get":
+                    if (a.startsWith("mesh")) throw new IllegalArgumentException("Unknown action");
+                    return obj("value", node().setting(a));
                 case "wallet": wallet(a, b); break;
                 case "plans": return obj("plans", plans(a.isEmpty() ? null : a));
                 case "plan": {  // chat, then: id or nothing, "meeting" or "task", time, minutes, title, notes
@@ -256,7 +268,7 @@ public final class Api {
         int started = 0;
         for (String p : new ArrayList<String>(f.missing)) if (node().sentTo(f, p) > 0) { sum += node().sentTo(f, p) * 100L / f.pieces(); started++; }
         return obj("blob", f.blob, "kind", f.kind, "name", f.name, "size", f.size, "w", f.w, "h", f.h, "ms", f.ms, "wave", Crypto.hex(f.wave),
-                "thumb", Node.imageType(f.thumb) != null, "done", f.done(), "wanted", f.wanted, "gone", f.gone,
+                "thumb", Node.imageType(f.thumb) != null, "done", f.done(), "wanted", f.wanted, "held", !mine && node().held(m.from, f), "gone", f.gone,
                 "part", mine ? (started == 0 ? 0L : sum / started) : f.got * 100L / f.pieces(), "missing", f.missing.size());
     }
 
@@ -290,7 +302,8 @@ public final class Api {
         for (Contact c : node().contacts()) if (c.direct) chats.add(summary(c.fp, c.name, null, c));
         for (Contact c : node().requests()) requests.add(person(c));
         return obj("locked", false, "name", node().name(), "fp", node().myFp, "pic", node().myFace(), "tor", node().torPercent(), "ready", node().ready(),
-                "look", node().setting("look"), "wallet", !node().setting("wallet").isEmpty(), "icon", node().setting("icon"), "chats", chats, "requests", requests, "identities", people, "identity", profiles.current().id, "call", new Raw(call));
+                "look", node().setting("look"), "wallet", !node().setting("wallet").isEmpty(), "icon", node().setting("icon"), "internet", node().hasNetwork(),
+                "bluetooth", new Raw(obj("on", !node().setting("bluetooth").equals("off"), "state", profiles.radioState(), "near", node().nearCount())), "chats", chats, "requests", requests, "identities", people, "identity", profiles.current().id, "call", new Raw(call));
     }
 
     private static String person(Contact c) { return obj("fp", c.fp, "name", c.name); }
@@ -298,7 +311,7 @@ public final class Api {
     private String summary(String id, String name, Group g, Contact c) {
         List<Message> h = node().history(id);
         Message m = h.isEmpty() ? null : h.get(h.size() - 1);
-        return obj("id", id, "pic", node().faceOf(id), "name", name, "group", g != null, "out", g != null && g.out, "admin", g != null && g.creator.equals(node().myFp) && g.members.size() > 1, "size", g == null ? 0 : g.members.size(), "online", g == null && node().online(id),
+        return obj("id", id, "pic", node().faceOf(id), "name", name, "group", g != null, "out", g != null && g.out, "admin", g != null && g.creator.equals(node().myFp) && g.members.size() > 1, "size", g == null ? 0 : g.members.size(), "online", g == null && node().online(id), "nearby", node().isNearby(id),
                 "accepted", c == null || c.accepted, "verified", c != null && c.verified, "unread", node().unread(id), "hidden", node().hidden(id),
                 "text", preview(m), "time", m == null ? 0L : m.time,
                 "mine", m != null && m.from.equals(node().myFp), "note", m != null && m.note, "from", m == null ? "" : node().title(m.from));
@@ -318,7 +331,7 @@ public final class Api {
             boolean me = f.equals(node().myFp);
             members.add(obj("fp", f, "pic", node().faceOf(f), "admin", f.equals(g.creator), "name", me ? node().name() : node().title(f), "me", me, "online", me || node().online(f)));
         }
-        return obj("id", id, "pic", node().faceOf(id), "name", node().title(id), "group", g != null, "out", g != null && g.out, "admin", g != null && g.creator.equals(node().myFp), "members", members, "online", g == null && node().online(id),
+        return obj("id", id, "pic", node().faceOf(id), "name", node().title(id), "group", g != null, "out", g != null && g.out, "admin", g != null && g.creator.equals(node().myFp), "members", members, "online", g == null && node().online(id), "nearby", node().isNearby(id),
                 "accepted", c == null || c.accepted, "verified", c != null && c.verified, "plans", plans(id), "messages", messages);
     }
 

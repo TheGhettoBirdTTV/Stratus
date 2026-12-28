@@ -33,6 +33,7 @@ type profiles struct {
 	mu   sync.Mutex
 	list []*profile
 	cur  *profile
+	mesh bool // Bluetooth is wanted and allowed
 }
 
 var identityName = regexpMust(`^[0-9a-f]{8}$`)
@@ -115,6 +116,7 @@ func (p *profiles) switchTo(id string) {
 	defer p.mu.Unlock()
 	p.cur = p.find(id)
 	p.saveIndex()
+	p.moveMesh()
 	go p.events.changed()
 }
 
@@ -136,6 +138,7 @@ func (p *profiles) add(name string) *profile {
 	x.node.reloadTor()
 	p.cur = x
 	p.saveIndex()
+	p.moveMesh()
 	go p.events.changed()
 	return x
 }
@@ -166,11 +169,34 @@ func (p *profiles) erase(id string) {
 	p.saveIndex()
 	p.list[0].node.reloadTor()
 	x.node.stop()
+	p.moveMesh()
 	eraseDisk(p.dir, id)
 	os.RemoveAll(x.paths.service)
 	os.Remove(x.paths.listen)
 	go p.events.changed()
 	go p.events.callChanged()
+}
+
+// moveMesh lets only the identity on screen take part. The others' links are dropped, so nothing connects the two.
+func (p *profiles) moveMesh() {
+	for _, x := range p.list {
+		if x != p.cur {
+			x.node.setMesh(false)
+		}
+	}
+	p.cur.node.setMesh(p.mesh)
+	if p.mesh {
+		go p.events.radioReset(p.cur.node)
+	}
+}
+
+func (p *profiles) useMesh(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.mesh != on {
+		p.mesh = on
+		p.moveMesh()
+	}
 }
 
 func (p *profiles) onCall() *profile {

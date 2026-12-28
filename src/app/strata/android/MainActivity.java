@@ -26,7 +26,7 @@ import java.util.*;
 public final class MainActivity extends Activity implements Api.Platform {
     static final String CALENDAR = "app.strata.CALENDAR";
     private static final String HOME = "https://strata.invalid/";
-    private static final int MIC = 1, CAMERA = 2, RECORD = 3, PICK = 4, SAVE = 5, UNLOCK = 6;
+    private static final int MIC = 1, CAMERA = 2, RECORD = 3, PICK = 4, SAVE = 5, UNLOCK = 6, NEARBY = 7, FIRST = 8;
     private static final int OVER_LOCK = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
     private static final String[] ICONS = {"geode", "pebble", "overlap"};
 
@@ -212,6 +212,26 @@ public final class MainActivity extends Activity implements Api.Platform {
     void refresh() {
         lockRules();
         if (loaded) web.evaluateJavascript("app.changed()", null);
+        askFirst();
+    }
+
+    /** Once, after the welcome screen: the Bluetooth backup is on by default, and Android 13 wants to be asked about notifications. */
+    private void askFirst() {
+        if (!loaded || profiles == null || NodeService.visible != this || locked() || profiles.current().node.name().isEmpty()) return;
+        android.content.SharedPreferences asked = getSharedPreferences("asked", MODE_PRIVATE);
+        if (asked.getBoolean("nearby", false)) return;
+        asked.edit().putBoolean("nearby", true).apply();
+        java.util.List<String> want = new java.util.ArrayList<String>();
+        if (!Radio.allowed(this) && profiles.meshWanted()) want.addAll(java.util.Arrays.asList(Radio.permissions()));
+        if (Build.VERSION.SDK_INT >= 33 && !allowed("android.permission.POST_NOTIFICATIONS")) want.add("android.permission.POST_NOTIFICATIONS");
+        if (!want.isEmpty()) requestPermissions(want.toArray(new String[0]), FIRST);
+    }
+
+    public void askBluetooth() {
+        main.post(new Runnable() { public void run() {
+            if (!Radio.allowed(MainActivity.this)) requestPermissions(Radio.permissions(), NEARBY);
+            else if (profiles.radioState().equals("off")) try { startActivity(new Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)); } catch (RuntimeException e) { say("Switch Bluetooth on in your phone's settings."); }
+        } });
     }
 
     /** Only a call may appear over the lock screen; Api hands out nothing else while the phone is locked. */
@@ -223,6 +243,7 @@ public final class MainActivity extends Activity implements Api.Platform {
         super.onResume();
         NodeService.visible = this;
         if (service != null) service.clearNews();
+        if (service != null && service.radio != null) service.radio.recheck();
         if (web != null) web.onResume();
         refresh();
         openInvite();
@@ -397,6 +418,15 @@ public final class MainActivity extends Activity implements Api.Platform {
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] result) {
         boolean ok = result.length > 0 && result[0] == PackageManager.PERMISSION_GRANTED;
+        if (code == NEARBY || code == FIRST) {
+            if (service != null && service.radio != null) service.radio.recheck();
+            // Android stops asking after two refusals, and then only its settings can change it.
+            if (code == NEARBY && !Radio.allowed(this) && !shouldShowRequestPermissionRationale(Radio.permissions()[0])) {
+                say(Build.VERSION.SDK_INT >= 31 ? "Allow \"Nearby devices\" for Strata here." : "Allow \"Location\" for Strata here. Android guards Bluetooth with it.");
+                startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
+            }
+            return;
+        }
         if (code == CAMERA) camera(ok);
         else if (code == RECORD) mic(ok);
         else if (ok) runAfterMic();

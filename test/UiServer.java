@@ -41,6 +41,7 @@ public class UiServer {
             profiles = new Profiles(this, this);
             api = new Api(profiles, this);
             profiles.start(net, torExe, new Tor.Paths(Files.createTempDirectory("p").toFile()), (int) ProcessHandle.current().pid(), conf);
+            profiles.bluetooth();
         }
         public Profiles.Vault open(String id) throws Exception { return new Vault(); }
         public void erase(String id) { log.add("erase " + id); }
@@ -64,6 +65,11 @@ public class UiServer {
         public void look(String bg, boolean light) { log.add("look " + bg + " " + light); }
         public void askCamera() { log.add("camera"); }
         public void shareApp() { log.add("shareapp"); }
+        final Queue<String> air = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        public void radio(boolean on) { air.add("off"); if (on) air.add("on"); }
+        public void radioSend(int l, byte[] b) { air.add("send " + l + " " + Crypto.hex(b)); }
+        public void radioClose(int l) { air.add("close " + l); }
+        public void askBluetooth() { log.add("askBluetooth"); }
         public void askMic() { log.add("mic"); }
         public void save(String b, String n, String t) { log.add("save " + n + " " + t); }
         public boolean locked() { return lock; }
@@ -99,6 +105,15 @@ public class UiServer {
                 p.owner.node.http(b, f[0], f[1], (st, body) -> w.complete(st + "\u0001" + body));
                 r = w.join();
             }
+            else if (m.equals("#air")) { StringBuilder all = new StringBuilder(); for (String l; (l = p.air.poll()) != null; ) all.append(l).append('\n'); r = all.toString(); }
+            else if (m.equals("#radio")) {
+                String[] f = b.split(" "); r = "";
+                if (f[0].equals("up")) p.profiles.radioUp(Integer.parseInt(f[1]), Integer.parseInt(f[2]));
+                else if (f[0].equals("data")) p.profiles.radioData(Integer.parseInt(f[1]), Crypto.unhex(f[2]));
+                else if (f[0].equals("down")) p.profiles.radioDown(Integer.parseInt(f[1]));
+                else p.profiles.radioState(f[1]);
+            }
+            else if (m.equals("#online")) { p.profiles.setOnline(b.equals("1")); r = ""; }
             else if (m.equals("#picture")) r = "";
             else if (m.equals("#attach")) {  // chat, then kind|name|type|w|h|ms|wave|path of the contents|path of a thumbnail or nothing
                 String[] f = c.split("\\|", 9);

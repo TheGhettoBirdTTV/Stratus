@@ -44,6 +44,10 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         void plan(String news);
         /** A decoded-later voice frame (see Voice) with its position in the sender's stream. */
         void audio(String peerFp, int seq, byte[] frame);
+        /** For the Bluetooth radio to send; empty means end this link. */
+        void radio(int link, byte[] data);
+        /** The mesh has started afresh and knows no links. */
+        void radioReset();
     }
 
     private final Identity me;
@@ -78,6 +82,10 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     private Call call;
     /** The phone line: whichever identity is on a call holds it. Shared by all identities on this phone. */
     private AtomicReference<Node> line = new AtomicReference<Node>();
+
+    private boolean mesh, offline;
+    /** Contacts seen over Bluetooth, and how many hops away. */
+    private final Map<String, Integer> near = new HashMap<String, Integer>();
 
     private String netExe;
     private Tor.Paths paths;
@@ -119,7 +127,10 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         netReady = false;
         net = new NetProcess(netExe, me, paths, this);
         updateAllowed();
+        if (mesh) later(new Runnable() { public void run() { listener.radioReset(); } });
     }
+
+    private static void later(Runnable r) { Thread t = new Thread(r, "strata-later"); t.setDaemon(true); t.start(); }
 
     public synchronized void stop() {
         running = false;
@@ -152,7 +163,8 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public void progress(int percent) {
         synchronized (this) {
-            torPercent = percent;
+            torPercent = percent;  // -1: Tor hears nothing at all
+            if (percent < 0 && net != null) for (Conn c : conns.values()) if (!c.nearby) net.close(c.id);
             if (percent == 100) for (Contact c : contacts.values()) { c.nextDial = 0; c.delay = 0; }
         }
         listener.changed();
@@ -169,7 +181,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     /** Our address plus a secret. Holding it lets someone ask to connect; the user still has to accept. */
     public synchronized String invite() {
-        if (myOnion.isEmpty()) throw new IllegalStateException("Still getting an address from Tor. Try again in a moment.");
+        if (myOnion.isEmpty()) throw new IllegalStateException(!hasNetwork() ? "Strata needs the internet once, to make your address. After that, invites work without it." : "Still getting an address from Tor. Try again in a moment.");
         byte[] b = Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
             Wire.str(o, myName); Wire.put(o, me.publicKey()); Wire.str(o, myOnion); o.write(inviteSecret);
         } });
@@ -177,7 +189,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     }
 
     /** Old invites stop working; existing contacts are unaffected. */
-    public synchronized void resetInvite() { inviteSecret = Crypto.random(16); save(); }
+    public synchronized void resetInvite() { inviteSecret = Crypto.random(16); save(); updateMesh(); }
 
     /** Reads an invite without acting on it. */
     public Contact readInvite(String text) {
@@ -270,7 +282,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             Group left = groups.get(chat);
             if (left != null) leaveGroup(left);
             Contact c = contacts.get(chat);
-            if (c != null) { c.direct = false; c.verified = false; blocked.add(chat); }
+            if (c != null) { c.direct = false; c.verified = false; blocked.add(chat); settings.remove("mesh:" + chat); newMeshKey(); }
             unread.remove(chat);
             hidden.remove(chat);
             for (Iterator<Plan> i = plans.values().iterator(); i.hasNext(); ) if (i.next().chat.equals(chat)) i.remove();
@@ -287,6 +299,8 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             }
             save();
             updateAllowed();
+            // They no longer recognise us nearby; everyone else learns the new key.
+            if (c != null) for (Conn o : conns.values()) { Contact x = contacts.get(o.fp); if (x != null && !o.guest && !o.fp.equals(chat)) greet(o, x); }
             // Still in a group together: the connection stays, so tell their phone we are no longer a contact.
             Conn k = anyConn(chat);
             if (k != null && contacts.containsKey(chat)) greet(k, c);
@@ -305,6 +319,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             if (keep) continue;
             if (!k.face.isEmpty()) storage.deleteBlob(k.face);
             i.remove();
+            settings.remove("mesh:" + k.fp);
         }
     }
 
@@ -312,7 +327,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     /** Not at once: they are still owed a confirmation, and dropping them closes the connection it travels on. */
     private void pruneSoon() { pruneAt = System.currentTimeMillis() + 5000; }
 
-    private void updateAllowed() { if (net != null) net.allow(new ArrayList<String>(contacts.keySet())); }
+    private void updateAllowed() { if (net != null) net.allow(new ArrayList<String>(contacts.keySet())); updateMesh(); }
 
     public Group createGroup(String name, List<String> memberFps) {
         final Group g = new Group();
@@ -573,7 +588,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         long now = System.currentTimeMillis();
         Map<String, Message> want = new HashMap<String, Message>();
         for (Message m : messages) {
-            if (m.file == null || !m.file.wanted || m.file.gone || m.file.done() || conn(m.from) == null) continue;
+            if (m.file == null || !m.file.wanted || m.file.gone || m.file.done() || conn(m.from) == null || held(m.from, m.file)) continue;
             Message best = want.get(m.from);
             if (best == null || m.file.size < best.file.size) want.put(m.from, m);
         }
@@ -581,12 +596,12 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         for (Map.Entry<String, Message> e : want.entrySet()) {
             final Message m = e.getValue();
             Fetch f = fetches.get(e.getKey());
-            if (f == null || !f.blob.equals(m.file.blob) || now - f.at > STALL_MS) {
+            if (f == null || !f.blob.equals(m.file.blob) || now - f.at > (isNearby(e.getKey()) ? 6 * STALL_MS : STALL_MS)) {
                 f = new Fetch();
                 f.blob = m.file.blob; f.next = m.file.got; f.at = now;
                 fetches.put(e.getKey(), f);
             }
-            while (f.next < m.file.pieces() && f.next < m.file.got + WINDOW) {
+            while (f.next < m.file.pieces() && f.next < m.file.got + (isNearby(e.getKey()) ? 1 : WINDOW)) {
                 final int index = f.next++;
                 reply(m.from, reliable(GET, m.id, Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException { o.writeInt(index); } })));
             }
@@ -673,6 +688,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         net.record(c.id, reliable(HELLO, "h", Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
             o.writeBoolean(k.direct);
             Wire.put(o, k.direct && k.accepted ? myFaceHash : new byte[0]);
+            Wire.put(o, meshKey());
         } })));
         if (k.direct && !k.accepted && k.secret.length == 16) net.record(c.id, reliable(PAIR, "p", Wire.build(new Wire.Writer() {
             public void write(DataOutputStream o) throws IOException {
@@ -693,7 +709,11 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     private void dial(Contact c, boolean now) {
         long t = System.currentTimeMillis();
         if (c != null && now) c.eager = t + 10 * 60 * 1000;
-        if (c == null || net == null || !netReady || torPercent < 100 || anyConn(c.fp) != null) return;
+        if (c == null || net == null || !netReady) return;
+        dialNearby(c);
+        // The internet is the better way, so look for it even while Bluetooth connects us.
+        Conn open = anyConn(c.fp);
+        if (!internet() || open != null && !open.nearby) return;
         if (now) c.delay = 0; else if (t < c.nextDial) return;
         if (!dialing.add(c.fp)) return;
         net.dial(c.fp, c.onion);
@@ -708,6 +728,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         synchronized (this) {
             conns.clear();
             dialing.clear();
+            near.clear();
             netReady = false;
             final List<Reply> lost = new ArrayList<Reply>(asks.values());
             asks.clear();
@@ -722,18 +743,18 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         listener.changed();
     }
 
-    public void up(long id, String fp, boolean outgoing, boolean guest) {
+    public void up(long id, String fp, boolean outgoing, boolean guest, boolean nearby) {
         synchronized (this) {
             Contact k = contacts.get(fp);
             Conn c = new Conn();
-            c.id = id; c.fp = fp; c.outgoing = outgoing; c.born = System.currentTimeMillis();
+            c.id = id; c.fp = fp; c.outgoing = outgoing; c.nearby = nearby; c.born = System.currentTimeMillis();
             c.guest = k == null;
-            if (outgoing) dialing.remove(fp);
+            if (outgoing) dialing.remove(nearby ? "near:" + fp : fp);
             if (k == null && (blocked.contains(fp) || !guest)) { net.close(id); return; }
             Conn old = anyConn(fp);
             if (old != null) {
                 // Both sides dialled at once: both keep the one started by the lower key. Otherwise the newest wins.
-                boolean race = old.outgoing != outgoing && c.born - old.born < 30000;
+                boolean race = old.outgoing != outgoing && old.nearby == nearby && c.born - old.born < 30000;
                 boolean mineWins = myFp.compareTo(fp) < 0;
                 if (race && outgoing != mineWins) { net.close(id); return; }
                 net.close(old.id);
@@ -756,7 +777,8 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         listener.changed();
     }
 
-    public synchronized void dialFailed(String fp) {
+    public synchronized void dialFailed(String fp, boolean nearby) {
+        if (nearby) { dialing.remove("near:" + fp); return; }  // tried again when they are next seen
         dialing.remove(fp);
         Contact c = contacts.get(fp);
         if (c != null) backOff(c);
@@ -798,11 +820,12 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                     if (k.direct && k.accepted != now) {
                         k.accepted = now;
                         save();
-                        if (now && !c.guest && !myFace.isEmpty()) greet(c, k);  // they may see our picture from now on
+                        if (now && !c.guest) greet(c, k);  // from now on they may see our picture and recognise us over Bluetooth
                     }
                     k.delay = 0;
                     if (first && !c.guest) { sendWaiting(c); fetches.remove(fp); pump(); }
-                    if (k.direct && !c.guest && in.available() >= 4) faceNews(k, Wire.get(in, 32));
+                    if (in.available() >= 4) { byte[] face = Wire.get(in, 32); if (k.direct && !c.guest) faceNews(k, face); }
+                    if (!c.guest && in.available() >= 4) learnMeshKey(fp, Wire.get(in, 64));
                 }
             } else if (type == PAIR) {
                 byte[] secret = new byte[16];
@@ -1463,6 +1486,91 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         if (r != null) r.got(status, new String(body, java.nio.charset.StandardCharsets.UTF_8));
     }
 
+    // ---- the Bluetooth backup, as one identity sees it (the mesh itself is in native/net/transport/mesh.go) ----
+    // We always help carry other people's packets. Our own traffic takes this way only when there is no internet, or when
+    // a contact without internet calls us. Only the identity on screen takes part, so that nobody nearby can tell that
+    // two identities share a phone.
+
+    private static final long MAX_NEARBY_FILE = 1L << 20;  // bigger ones wait for the internet
+
+    private static byte[] inviteMeshKey(byte[] secret) { return Arrays.copyOf(Crypto.sha256(Crypto.utf8("strata mesh invite"), secret), 16); }
+
+    /** What our contacts recognise us by. They get it in every hello. */
+    private byte[] meshKey() { String s = setting("mesh"); return s.length() == 32 ? Crypto.unhex(s) : newMeshKey(); }
+    private byte[] newMeshKey() { byte[] b = Crypto.random(16); settings.put("mesh", Crypto.hex(b)); return b; }
+
+    private void learnMeshKey(String fp, byte[] key) {
+        String s = Crypto.hex(key);
+        if (key.length != 16 || s.equals(settings.get("mesh:" + fp))) return;
+        settings.put("mesh:" + fp, s);
+        save();
+        updateMesh();
+    }
+
+    private void updateMesh() {
+        if (net == null) return;
+        Map<String, List<byte[]>> people = new LinkedHashMap<String, List<byte[]>>();
+        if (mesh) for (Contact c : contacts.values()) {
+            List<byte[]> keys = new ArrayList<byte[]>();
+            String s = setting("mesh:" + c.fp);
+            if (s.length() == 32) keys.add(Crypto.unhex(s));
+            if (c.secret.length == 16 && (keys.isEmpty() || !c.accepted)) keys.add(inviteMeshKey(c.secret));
+            people.put(c.fp, keys);
+        }
+        net.mesh(mesh, mesh ? Arrays.asList(meshKey(), inviteMeshKey(inviteSecret)) : new ArrayList<byte[]>(), people);
+    }
+
+    synchronized void setMesh(boolean on) {
+        if (mesh == on) return;
+        mesh = on;
+        near.clear();
+        updateMesh();
+        later(new Runnable() { public void run() { listener.changed(); } });
+    }
+
+    /** Whether this phone has any network at all. first: one identity is enough to tell the shared Tor. */
+    void setOnline(boolean yes, boolean first) {
+        synchronized (this) {
+            if (offline == !yes) return;
+            offline = !yes;
+            if (first && net != null) net.online(yes);
+            if (!yes) for (Conn c : conns.values()) if (!c.nearby) net.close(c.id);
+            for (Contact c : contacts.values()) { c.nextDial = yes ? System.currentTimeMillis() + 3000 : 0; c.delay = 0; }
+        }
+        listener.changed();
+    }
+
+    private boolean internet() { return !offline && torPercent == 100; }
+    public synchronized boolean hasNetwork() { return !offline && torPercent >= 0; }
+    public synchronized int nearCount() { return near.size(); }
+    public synchronized boolean isNearby(String fp) { Conn c = conn(fp); return c != null && c.nearby; }
+
+    public void radio(int link, byte[] data) { listener.radio(link, data); }
+
+    public void sawNearby(String fp, int hops) {
+        boolean news;
+        synchronized (this) {
+            Contact c = contacts.get(fp);
+            if (c == null) return;
+            news = near.containsKey(fp) != hops > 0;
+            if (hops > 0) { near.put(fp, hops); dialNearby(c); } else near.remove(fp);
+        }
+        if (news) listener.changed();
+    }
+
+    private void dialNearby(Contact c) {
+        long now = System.currentTimeMillis();
+        if (!near.containsKey(c.fp) || internet() || anyConn(c.fp) != null || now < c.nextNear || !dialing.add("near:" + c.fp)) return;
+        c.nextNear = now + 20000;
+        net.dialNearby(c.fp);
+    }
+
+    /** This has to wait for the internet, because the only way to them right now is Bluetooth. */
+    synchronized boolean held(String peer, Attachment a) { return a.size > MAX_NEARBY_FILE && isNearby(peer); }
+
+    /** What the radio reports: 1 a link of this size, 2 bytes, 3 the end of a link. */
+    synchronized void fromRadio(int what, int link, int mtu, byte[] data) { if (net != null) net.radio(what, link, mtu, data); }
+
     // ---- pictures ----
 
     public synchronized String myFace() { return myFace; }
@@ -1544,9 +1652,17 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public synchronized Call call() { return call; }
 
+    /** Says why not, before anyone is asked for the microphone. */
+    public synchronized void canCall(String chat) {
+        boolean reach = internet();
+        for (String f : peers(chat)) { Conn c = conn(f); reach |= c != null && !c.nearby; }
+        if (!reach) throw new IllegalStateException("Calls need the internet. Messages still work over Bluetooth.");
+    }
+
     public void startCall(String chat) {
         synchronized (this) {
             if (call != null || peers(chat).isEmpty()) return;
+            canCall(chat);
             if (!line.compareAndSet(null, this)) throw new IllegalStateException("Finish your other call first.");
             newCall("c" + Crypto.hex(Crypto.random(16)), chat);
             call.outgoing = true;
@@ -1596,7 +1712,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         byte[] b = null;
         for (String f : k.joined) {
             Conn c = conn(f);
-            if (c == null) continue;
+            if (c == null || c.nearby) continue;
             if (b == null) b = Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
                 o.write(k.tag); o.writeInt(k.seq); o.write(frame);
             } });

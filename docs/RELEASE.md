@@ -1,6 +1,8 @@
 Strata for Android, iPhone, Mac and Windows. All of them talk to each other.
 
-**New:** shared group tasks with deadlines and reminders, a calendar with meetings, Support Strata, and versions for iPhone, Mac and Windows. Bitcoin lookups now use the explorer's own Tor address, because its ordinary one turns Tor users away.
+**New: Bluetooth backup.** With no internet, messages hop between nearby devices that run Strata, up to seven of them. It is on by default and every device helps carry other people's sealed messages. Calls and files over 1 MB still need the internet. Open 0.9 once while online, at both ends, so that your contacts can recognise each other later. Phones will ask for permission to use Bluetooth or find nearby devices.
+
+The radio code has not been tried on many real devices yet. Please try it before you count on it.
 
 | Your device | Download |
 |---|---|
