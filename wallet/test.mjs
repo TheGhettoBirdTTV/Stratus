@@ -7,7 +7,7 @@ const chain = async (call, ...args) => (await fetch(`http://127.0.0.1:${PORT}/`,
 for (let i = 0; ; i++) { try { await chain('get', 'lie'); break; } catch (e) { if (i > 100) throw e; await new Promise((r) => setTimeout(r, 200)); } }
 let n = 0; const ok = (c, what) => { if (!c) { console.error('FAILED: ' + what); py.kill(); process.exit(1); } n++; console.log('ok  ' + what); };
 let clock = 0;
-const mk = (o = {}) => createEngine({ http: async (u, m, b) => { const [status, body] = await chain('handle', u, m, b); if (!status) throw new Error('down'); return { status, body }; }, now: () => Date.now() + clock, ...o });
+const mk = (o = {}) => createEngine({ http: async (u, m, b) => { const [status, body] = await chain('handle', u, m, b); if (!status) throw new Error('down'); return { status, body }; }, now: () => Date.now() + clock, pause: async () => {}, ...o });
 const E = mk(), bad = async (op, a, re, s) => { const r = await E(op, a, s); return r.error && re.test(r.error); };
 try {
   // ---- the fee table, to the smallest unit ----

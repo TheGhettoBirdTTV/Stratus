@@ -176,7 +176,7 @@ func (t *tor) configure() string {
 	if runtime.GOOS != "ios" {
 		line("Log notice stdout\n__OwningControllerProcess %d", os.Getpid())
 	} else {
-		line("Log notice file %s", quoted("", filepath.Join(t.dir, "log")))
+		line("Log notice file %s", filepath.Join(t.dir, "log")) // the one setting that must not be quoted
 	}
 	if t.webOnly {
 		line("FascistFirewall 1")

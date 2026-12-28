@@ -13,10 +13,13 @@ call = lambda m, a="", b="": json.loads(p.rpc(m, a, b))
 def wait(f, what, secs=420):
     end = time.time() + secs
     while not f():
-        if time.time() > end: shot("failed"); print(read()); raise SystemExit("timed out: " + what)
+        if time.time() > end: shot("failed"); print(read()); tail(); raise SystemExit("timed out: " + what)
         time.sleep(.5)
     print("ok ", what, flush=True)
 report = "/tmp/smoke.txt"
+def tail():
+    try: print("".join(open(sim("get_app_container", phone, "app.strata.ios", "data").strip() + "/Library/Application Support/strata/tor/log").readlines()[-25:]))
+    except Exception as e: print("no Tor log:", e)
 if os.path.exists(report): os.remove(report)
 read = lambda: open(report).read() if os.path.exists(report) else ""
 shot = lambda n: sim("io", phone, "screenshot", f"{out}/ios-{n}.png")

@@ -73,3 +73,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: ios, path: "ios/build/*.ipa\nios/shots" }
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, ios]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: got }
+      - name: Publish
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir files && find got -name 'Strata-*.dmg' -exec mv {} files/ \; && find got -name 'Strata-*.exe' -exec mv {} files/ \; && find got -name 'Strata-*.ipa' -exec mv {} files/ \;
+          cp android/Strata-android.apk files/ && cd files && test $(ls | wc -l) = 5 && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Strata ${GITHUB_REF_NAME#v}" --notes-file ../docs/RELEASE.md *

@@ -99,7 +99,7 @@ function WalletUI(U) {
   }
 
   // ---- making, restoring, showing, removing ----
-  function create() { busy("Making your wallet"); run("create").then(function () { closeSheet(); U.load(); reveal(); }, fail); }
+  function create() { busy("Making your wallet"); run("create").then(function () { set("walletBtc", { r: 0, c: 0, done: 1 }); closeSheet(); U.load(); reveal(); }, fail); }
   function fail(e) { closeSheet(); toast(e.message); }
   function restore() {
     var f = h("textarea", { cls: "field words-in", rows: 4, placeholder: "word word word", autocomplete: "off", spellcheck: false, "aria-label": "Recovery phrase", autocapitalize: "none" });

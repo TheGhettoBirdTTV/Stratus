@@ -160,7 +160,7 @@ def wallet(a, fp, br):
     a.p.locator(".item", has_text="Unclear").first.click(); a.sync(); a.tap("Try sending it again"); a.until("is on its way"); a.tap("Done"); ok(len(val("walletLog")) == n and val("walletLog")[0]["state"] == "sent", "an interrupted payment is sent again without paying twice")
     CH.mine_btc(); a.tap("Back"); a.tap("You"); a.tap("Wallet"); a.until("Done, "); a.p.wait_for_timeout(1200); a.p.evaluate("document.querySelector('.screen:last-of-type .scroll').scrollTop = 330"); a.p.wait_for_timeout(150); a.shot("79-history"); ok(True, "payments are marked done once confirmed")
     a.tap("Show recovery phrase"); a.until("Write these words"); ok(a.p.locator(".phrase li").all_inner_texts() == words, "the phrase can be shown again, after the screen lock"); a.tap("Later")
-    a.tap("Remove wallet from this phone"); a.shot("80-remove"); a.tap("Remove wallet"); a.until("Create a wallet"); ok(not call(0, "state")["wallet"] and val("walletLog") is None, "removing the wallet leaves nothing"); a.tap("Back")
+    a.tap("Remove wallet from this " + ("computer" if 0 in GO else "phone")); a.shot("80-remove"); a.tap("Remove wallet"); a.until("Create a wallet"); ok(not call(0, "state")["wallet"] and val("walletLog") is None, "removing the wallet leaves nothing"); a.tap("Back")
 
 def plans(a, fp):
     import datetime
@@ -242,7 +242,7 @@ def media(a, fp):
     # Long press.
     box = a.p.locator(".doc").last.bounding_box(); cdp = a.ctx.new_cdp_session(a.p); at = [dict(x=box["x"] + 30, y=box["y"] + 20)]
     cdp.send("Input.dispatchTouchEvent", dict(type="touchStart", touchPoints=at)); a.p.wait_for_timeout(600); cdp.send("Input.dispatchTouchEvent", dict(type="touchEnd", touchPoints=[])); a.p.wait_for_timeout(300)
-    a.shot("38-options"); n = len(call(0, "chat", J)["messages"]); a.tap("Delete from this phone"); ok(len(call(0, "chat", J)["messages"]) == n - 1, "long press, delete")
+    a.shot("38-options"); n = len(call(0, "chat", J)["messages"]); a.tap("Delete from this " + ("computer" if 0 in GO else "phone")); ok(len(call(0, "chat", J)["messages"]) == n - 1, "long press, delete")
     # In-app camera.
     a.tap("Attach"); a.p.get_by_role("button", name="Camera").click(); a.p.evaluate("app.camera(true)"); a.p.wait_for_timeout(1500); a.tap("Take photo"); a.p.wait_for_timeout(1200); a.shot("39-camera-preview")
     a.p.get_by_role("button", name="Send", exact=True).last.click(); wait(lambda: last(0, J)["mine"] and last(0, J)["file"] and last(0, J)["file"]["kind"] == "image", what="camera photo sent"); a.p.wait_for_timeout(500); ok(a.p.locator(".view").count() == 0, "photo taken inside the app is sent")
@@ -314,7 +314,7 @@ def people(a, fp):
     while call(3, "chat", g)["out"]: assert time.time() < end; a.p.wait_for_timeout(150)
     a.tap("Back"); a.sync(); a.shot("77-group-notes"); ok(a.p.locator(".day", has_text="You added Dana").count() == 1, "and add them again, with notes in the chat"); a.tap("Back")
     call(2, "remove", g); a.until("Marcus left"); ok(True, "anyone can leave")
-    a.tap("Add someone"); a.p.get_by_role("button", name="Share the app").scroll_into_view_if_needed(); a.shot("78-add-someone"); a.tap("Share the app"); a.shot("79-share-app"); a.tap("Choose how to send it"); ok("shareapp" in rpc(0, "#log"), "the app can be shared from inside"); a.tap("Back")
+    a.tap("Add someone"); a.p.get_by_role("button", name="Share the app").scroll_into_view_if_needed(); a.shot("78-add-someone"); a.tap("Share the app"); a.shot("79-share-app"); a.tap("Copy the link" if 0 in GO else "Choose how to send it"); ok("shareapp" in rpc(0, "#log"), "the app can be shared from inside"); a.tap("Back")
 
 def locked(a, B, J):
     call(1, "startCall", B); rpc(0, "#lock", 1); a.until("Wants to talk"); a.shot("17-ringing-locked")

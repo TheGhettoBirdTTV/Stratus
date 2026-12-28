@@ -53,7 +53,7 @@ const PRICES = [
 export class Problem extends Error {}  // something to tell the user, in plain words
 const say = (text) => { throw new Problem(text); };
 
-export function createEngine({ http, realMoney = false, now = Date.now }) {
+export function createEngine({ http, realMoney = false, now = Date.now, pause = (ms) => new Promise((ok) => setTimeout(ok, ms)) }) {
   const quotes = new Map(), prices = {};
 
   function net(name) {
@@ -64,7 +64,12 @@ export function createEngine({ http, realMoney = false, now = Date.now }) {
   // ---- fetching ----
   async function first(urls, get) {
     let last;
-    for (const u of urls) { try { return await get(u); } catch (e) { if (e instanceof Problem) throw e; last = e; } }
+    // Public servers turn people away when they are busy, so ask again before giving up. Only for questions, never for payments.
+    for (const wait of [0, 2000, 6000]) {
+      if (wait) await pause(wait * (1 + Math.random()));
+      for (const u of urls) { try { return await get(u); } catch (e) { if (e instanceof Problem) throw e; last = e; } }
+      if (last && last.refused) break;
+    }
     throw new Problem('The network could not be reached. Check that Strata is connected, then try again.' + (last && last.detail ? ' (' + last.detail + ')' : ''));
   }
   async function text(url, method = 'GET', body = '') {
@@ -314,7 +319,7 @@ export function createEngine({ http, realMoney = false, now = Date.now }) {
           else await rpcAt(u, 'sendTransaction', [tx, { encoding: 'base64', preflightCommitment: 'confirmed' }]);
           return { state: 'sent' };
         } catch (e) {
-          const why = String(e.refused || (e.status >= 400 && e.status < 500 && e.status !== 429 && e.body) || '');
+          const why = String(e.refused || (e.status === 400 && e.body) || '');
           if (/already (known|in|been)|alreadyprocessed|txn-already|already_exists/i.test(why)) return { state: 'sent' };
           if (why) refused = why.slice(0, 200); else silent = true;
         }
