@@ -61,6 +61,8 @@ An identity lives on one device. There is no syncing: Strata on your phone and o
 
 ## Bluetooth backup
 
+![No internet, a chat over Bluetooth, and the setting](docs/bluetooth.png)
+
 It is on by default in every version, and can be turned off under **Profile and settings**.
 
 - **Your own messages use it only when there is no internet**, or when a contact without internet reaches you that way. When the internet returns, Strata goes back to it.

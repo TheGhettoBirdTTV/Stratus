@@ -18,6 +18,8 @@ final class NetProcess {
         void radio(int link, byte[] data);
         /** A contact is this many hops away over Bluetooth, or gone for 0. */
         void sawNearby(String fp, int hops);
+        /** There is a network, but nothing comes through it. */
+        void quiet(boolean yes);
         void http(int id, int status, byte[] body);
         void exited(String why);
     }
@@ -156,6 +158,7 @@ final class NetProcess {
                     case 6: events.media(m.readLong(), Wire.get(m, MAX)); break;
                     case 8: events.dialFailed(Crypto.hex(Wire.get(m, 32)), m.available() > 0); break;
                     case 11: events.radio(m.readInt(), Wire.get(m, MAX)); break;
+                    case 13: events.quiet(m.readByte() == 1); break;
                     case 12: events.sawNearby(Crypto.hex(Wire.get(m, 32)), m.readByte()); break;
                     case 10: events.http(m.readInt(), m.readInt(), Wire.get(m, MAX)); break;
                     case 9: why = Wire.str(m, MAX); break;

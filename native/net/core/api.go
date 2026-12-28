@@ -494,7 +494,7 @@ func (a *api) state() obj {
 			requests = append(requests, obj{"fp": c.FP, "name": c.Name})
 		}
 		out = obj{"locked": false, "device": a.device, "name": n.name, "fp": n.fp, "pic": n.face, "tor": n.torPercent, "ready": n.isReady(), "look": n.settings["look"], "wallet": n.settings["wallet"] != "",
-			"icon": n.settings["icon"], "internet": !n.offline && n.torPercent >= 0, "bluetooth": obj{"on": n.settings["bluetooth"] != "off", "state": a.phone.radioState(), "near": len(n.near)}, "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now}
+			"icon": n.settings["icon"], "internet": n.hasNetwork(), "bluetooth": obj{"on": n.settings["bluetooth"] != "off", "state": a.phone.radioState(), "near": len(n.near)}, "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now}
 	})
 	return out
 }

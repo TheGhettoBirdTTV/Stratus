@@ -101,7 +101,24 @@ func (n *Node) setOnline(yes, first bool) {
 	})
 }
 
-func (n *Node) internet() bool { return !n.offline && n.torPercent == 100 }
+// setQuiet: there is a network, but nothing comes through it.
+func (n *Node) setQuiet(yes bool) {
+	n.with(func() {
+		n.quiet = yes
+		for _, c := range n.conns.all() {
+			if yes && !c.nearby {
+				n.closeConn(c.id)
+			}
+		}
+		for _, c := range n.contacts.all() {
+			c.nextDial, c.delay = 0, 0
+		}
+		n.changed()
+	})
+}
+
+func (n *Node) hasNetwork() bool { return !n.offline && !n.quiet }
+func (n *Node) internet() bool   { return n.hasNetwork() && n.torPercent == 100 }
 
 func (n *Node) sawNearby(fp string, hops int) {
 	n.with(func() {

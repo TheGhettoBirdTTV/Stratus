@@ -46,7 +46,7 @@ func init() {
 
 const (
 	cmdInit, cmdAllow, cmdDial, cmdSend, cmdClose, cmdMedia, cmdSigned, cmdRenew, cmdReload, cmdHTTP, cmdMesh, cmdRadio, cmdNear, cmdOnline = 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16
-	evReady, evSign, evUp, evDown, evRecord, evMedia, evDialFail, evError, evHTTP, evRadio, evNear                                          = 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12
+	evReady, evSign, evUp, evDown, evRecord, evMedia, evDialFail, evError, evHTTP, evRadio, evNear, evQuiet                                 = 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13
 
 	// A guest is someone we have not added, who may only ask to be. See conn.guest.
 	maxGuests      = 8
@@ -81,6 +81,7 @@ type app struct {
 	out      io.Writer
 	over     bool // outMu held
 	listener net.Listener
+	quiet    quiet
 	mesh     *mesh // a.mu held; nil while Bluetooth is off
 }
 
@@ -377,6 +378,7 @@ func (a *app) reload() {
 
 // online tells Tor whether there is any network to use, which saves the battery it would spend on trying.
 func (a *app) online(yes bool) {
+	a.quiet.offline.Store(!yes)
 	if yes {
 		a.controlTor("SETCONF DisableNetwork=0")
 	} else {
@@ -440,6 +442,7 @@ func (a *app) start(p *parser) error {
 	a.mu.Unlock()
 	go a.serve(u, 60*time.Second)
 	a.emit(evReady, new(msg))
+	go a.watchQuiet()
 	return nil
 }
 

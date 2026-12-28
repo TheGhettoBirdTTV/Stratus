@@ -97,6 +97,7 @@ type Node struct {
 	mesh         bool           // we take part in the Bluetooth mesh
 	near         map[string]int // contacts seen there, and how many hops away
 	offline      bool
+	quiet        bool
 	pruneAt      int64
 	ticks        int
 
@@ -302,6 +303,8 @@ func (n *Node) listen(in *io.PipeReader, own *io.PipeWriter) {
 		case 11:
 			id, b := r.i32(), r.get(1<<16)
 			n.events.radio(n, id, b)
+		case 13:
+			n.setQuiet(r.u8() == 1)
 		case 12:
 			fp, hops := hex.EncodeToString(r.get(32)), int(r.u8())
 			n.sawNearby(fp, hops)
@@ -354,12 +357,7 @@ func (n *Node) networkChanged(restartTor bool) {
 
 func (n *Node) torProgress(percent int) {
 	n.with(func() {
-		n.torPercent = percent // -1: Tor hears nothing at all
-		for _, c := range n.conns.all() {
-			if percent < 0 && !c.nearby {
-				n.closeConn(c.id)
-			}
-		}
+		n.torPercent = percent
 		if percent == 100 {
 			for _, c := range n.contacts.all() {
 				c.nextDial, c.delay = 0, 0
@@ -398,7 +396,7 @@ func (n *Node) http(method, url, body string, reply func(int, string)) {
 
 func (n *Node) invite() string {
 	if n.onion == "" {
-		fail(pick(n.offline || n.torPercent < 0, "Strata needs the internet once, to make your address. After that, invites work without it.", "Still getting an address from Tor. Try again in a moment."))
+		fail(pick(!n.hasNetwork(), "Strata needs the internet once, to make your address. After that, invites work without it.", "Still getting an address from Tor. Try again in a moment."))
 	}
 	b := new(writer).str(n.name).put(n.vault.publicKey()).str(n.onion).raw(n.inviteSecret).b
 	return invitePrefix + base64.RawURLEncoding.EncodeToString(b)

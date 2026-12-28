@@ -83,7 +83,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     /** The phone line: whichever identity is on a call holds it. Shared by all identities on this phone. */
     private AtomicReference<Node> line = new AtomicReference<Node>();
 
-    private boolean mesh, offline;
+    private boolean mesh, offline, quiet;
     /** Contacts seen over Bluetooth, and how many hops away. */
     private final Map<String, Integer> near = new HashMap<String, Integer>();
 
@@ -163,8 +163,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public void progress(int percent) {
         synchronized (this) {
-            torPercent = percent;  // -1: Tor hears nothing at all
-            if (percent < 0 && net != null) for (Conn c : conns.values()) if (!c.nearby) net.close(c.id);
+            torPercent = percent;
             if (percent == 100) for (Contact c : contacts.values()) { c.nextDial = 0; c.delay = 0; }
         }
         listener.changed();
@@ -1540,8 +1539,18 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         listener.changed();
     }
 
-    private boolean internet() { return !offline && torPercent == 100; }
-    public synchronized boolean hasNetwork() { return !offline && torPercent >= 0; }
+    private boolean internet() { return hasNetwork() && torPercent == 100; }
+    public synchronized boolean hasNetwork() { return !offline && !quiet; }
+
+    /** There is a network, but nothing comes through it. */
+    public void quiet(boolean yes) {
+        synchronized (this) {
+            quiet = yes;
+            if (yes && net != null) for (Conn c : conns.values()) if (!c.nearby) net.close(c.id);
+            for (Contact c : contacts.values()) { c.nextDial = 0; c.delay = 0; }
+        }
+        listener.changed();
+    }
     public synchronized int nearCount() { return near.size(); }
     public synchronized boolean isNearby(String fp) { Conn c = conn(fp); return c != null && c.nearby; }
 

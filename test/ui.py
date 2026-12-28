@@ -25,7 +25,7 @@ def scene(path, w=1600, h=1200, exif=True):
 TYPES = dict(html="text/html", css="text/css", js="text/javascript", svg="image/svg+xml", woff2="font/woff2")
 
 # GO=0,2 makes those phones run the core used on iPhone, Mac and Windows (native/net/core) instead of the Android one.
-import air, gopeer
+import air, gopeer, signal, subprocess
 GO = {int(x): gopeer.Peer(os.environ["CORE"], os.environ["TORCONF"]) for x in os.environ.get("GO", "").split(",") if x}
 def rpc(who, m, a="", b=""):
     if who in GO: return GO[who].rpc(m, str(a), str(b))
@@ -230,6 +230,14 @@ def bluetooth(a, fp, air):
     for i in (0, 1): rpc(i, "#online", 1)
     wait(lambda: chat(0, J)["online"] and not chat(0, J)["nearby"], "back on the internet", 150); wait(lambda: f(True)["done"], "large photo", 120); ok(True, "when the internet returns it takes over, and the large photo follows")
     a.tap("Back"); a.until("No internet", gone=True)
+    # A Wi-Fi that leads nowhere: the network looks fine, but every relay has gone silent.
+    if os.environ.get("RELAYS"):
+        relays = [int(x) for x in subprocess.run(["pgrep", "-P", os.environ["RELAYS"], "-x", "tor"], capture_output=True, text=True).stdout.split()]; assert len(relays) == 8; began = time.time()
+        for x in relays: os.kill(x, signal.SIGSTOP)
+        try: wait(lambda: not call(0, "state")["internet"], "noticed", 240); a.until("No internet"); took = time.time() - began; wait(lambda: not call(1, "state")["internet"], "both notice", 120); call(0, "send", J, "dead line"); wait(lambda: any(m["text"] == "dead line" for m in chat(1, B)["messages"]), "over Bluetooth instead", 150)
+        finally:
+            for x in relays: os.kill(x, signal.SIGCONT)
+        ok(True, f"a Wi-Fi with no internet behind it is noticed too, after {took:.0f} s"); wait(lambda: chat(0, J)["online"] and not chat(0, J)["nearby"], "back again", 240); a.until("No internet", gone=True); ok(True, "and so is its return")
     # Off is off.
     a.tap("You"); a.tap("Profile and settings"); a.p.get_by_role("checkbox", name="Bluetooth backup").scroll_into_view_if_needed(); a.sync(); a.shot("98-setting"); a.p.get_by_role("checkbox", name="Bluetooth backup").click(); a.sync(500)
     wait(lambda: not air.on[0], "radio off"); ok(call(0, "state")["bluetooth"]["on"] is False, "it can be switched off"); a.p.get_by_role("checkbox", name="Bluetooth backup").click(); a.sync(); wait(lambda: air.on[0], "radio on"); a.tap("Back"); air.near()

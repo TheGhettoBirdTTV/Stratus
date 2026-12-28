@@ -209,7 +209,7 @@ func (t *tor) once() {
 	}
 	dog := time.AfterFunc(torPatience, func() {
 		t.mu.Lock()
-		stuck := t.percent >= 0 && t.percent < 100
+		stuck := t.percent < 100
 		t.mu.Unlock()
 		if stuck {
 			kill()
@@ -221,16 +221,6 @@ func (t *tor) once() {
 		if m := bootstrapped.FindStringSubmatch(in.Text()); m != nil {
 			p, _ := strconv.Atoi(m[1])
 			t.progress(p)
-			continue
-		}
-		// A Wi-Fi with nothing behind it looks connected. Tor notices, and says so in these words.
-		t.mu.Lock()
-		was := t.percent
-		t.mu.Unlock()
-		if was == 100 && strings.Contains(in.Text(), "has not observed any network activity") {
-			t.progress(-1)
-		} else if was == -1 && strings.Contains(in.Text(), "now sees network activity") {
-			t.progress(100)
 		}
 	}
 }

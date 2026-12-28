@@ -13,4 +13,4 @@ export SSL_CERT_FILE="$T/ca.pem"  # written by ui.py before the first web reques
 (cd native/net && go build -race -o "$T/core" ./desktop)
 java -cp out/test UiServer "$T/net" "$(command -v tor)" "$T/client.conf" & J=$!
 sleep 2
-CORE="$T/core" TORCONF="$T/client.conf" CERTS="$T" python3 test/ui.py "$1"
+RELAYS=$N CORE="$T/core" TORCONF="$T/client.conf" CERTS="$T" python3 test/ui.py "$1"
