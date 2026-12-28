@@ -5,7 +5,7 @@ const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain
 const { spawn } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
 
-const MAC = process.platform === 'darwin', WINDOWS = process.platform === 'win32', LINUX = process.platform === 'linux', HOME = 'https://strata.invalid/', RELEASES = 'https://github.com/magwiredavid-gif/Stratus/releases';
+const MAC = process.platform === 'darwin', WINDOWS = process.platform === 'win32', LINUX = process.platform === 'linux', HOME = 'https://strata.invalid/', RELEASES = 'https://github.com/TheGhettoBirdTTV/Stratus/releases';
 const DEV = app.isPackaged ? null : JSON.parse(process.env.STRATA_DEV || '{}');  // test settings; an installed app has none
 const inside = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'), icons = app.isPackaged ? path.join(process.resourcesPath, 'icons') : path.join(__dirname, 'icons');
 const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', svg: 'image/svg+xml', woff2: 'font/woff2' };

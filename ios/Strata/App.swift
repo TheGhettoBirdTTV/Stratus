@@ -186,7 +186,7 @@ final class Screen: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScri
         case "push": run(m["script"] as? String ?? "")
         case "copy": UIPasteboard.general.string = text
         case "share": offer([text])
-        case "shareApp": offer([URL(string: "https://github.com/magwiredavid-gif/Stratus/releases")!])
+        case "shareApp": offer([URL(string: "https://github.com/TheGhettoBirdTTV/Stratus/releases")!])
         case "look":
             view.backgroundColor = color(m["color"] as? String ?? "")
             light = m["light"] as? Bool == true

@@ -113,10 +113,16 @@ jobs:
           sudo apt-get remove -yq strata && cd desktop
           export APPIMAGE_FILE="$PWD/dist/${{ matrix.file }}.AppImage" APP="$PWD/dist/${{ matrix.file }}.AppImage"
           xvfb-run -a dbus-run-session -- node test-linux.mjs shots
+      - name: Install it on the oldest systems we name
+        if: matrix.arch == 'x64'
+        run: |
+          for i in ubuntu:22.04 debian:12; do
+            docker run --rm -v "$PWD/desktop/dist:/d:ro" $i bash -ec 'apt-get update -q >/dev/null; apt-get install -yq /d/Strata-linux.deb >/dev/null 2>&1; cd /opt/Strata; for f in strata resources/bin/tor/tor; do ! LD_LIBRARY_PATH=resources/bin/tor ldd $f | grep "not found"; done; LD_LIBRARY_PATH=resources/bin/tor resources/bin/tor/tor --version | head -1; echo off | resources/bin/strata-ble; ./strata --no-sandbox --version'
+          done
       - name: Bluetooth between two virtual adapters, through the real BlueZ and kernel
         if: matrix.arch == 'x64'
         run: |
-          sudo apt-get install -yq "linux-modules-extra-$(uname -r)" && sudo modprobe hci_vhci
+          sudo modprobe hci_vhci || { sudo apt-get install -yq "linux-modules-extra-$(uname -r)" && sudo modprobe hci_vhci; } || { echo "::warning::The kernel of this machine has no virtual Bluetooth, so that was not tested."; exit 0; }
           sudo systemctl start bluetooth; sudo btvirt -l2 > btvirt.log 2>&1 &
           sleep 10; ls /sys/class/bluetooth
           python3 test/bluez.py "$PWD/desktop/bin/linux-x64/strata-ble"
