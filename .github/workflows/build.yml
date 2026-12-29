@@ -6,18 +6,43 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish on the Releases page, such as 0.9.1. Leave empty to only build and test.
+        description: Version to publish on the Releases page, such as 0.9.2. Leave empty to only build and test.
         default: ''
 concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
 permissions:
-  contents: write
+  contents: read  # the release job alone may write
 jobs:
+  offline:  # must pass before anything is published. Needs no server but this machine: Tor runs as a private network of its own.
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+        with: { go-version-file: native/net/go.mod, cache: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with: { node-version: 22 }
+      - run: test -z "$(gofmt -l native/net desktop/ble)"
+      - run: sudo apt-get update -q && sudo apt-get install -yq tor openjdk-17-jdk-headless
+      - name: The same SDK the app is built against, for the phone's key storage
+        if: matrix.os == 'ubuntu-24.04'
+        run: sudo apt-get install -yq android-sdk-platform-23
+      - name: The wallet, against simulated chains
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          pip install --break-system-packages -q py-bitcoinkernel embit eth-tester py-evm eth-account solders cryptography
+          cd wallet && npm ci && cp ../assets/vault/engine.js before.js && node build.mjs && cmp before.js ../assets/vault/engine.js && rm before.js && node test.mjs && cd .. && rm -rf wallet/node_modules
+      - run: ./test.sh
+        timeout-minutes: 30
   live:
     runs-on: ubuntu-24.04
     continue-on-error: true  # tells us how other people's servers are doing, not whether Strata is right
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
         with: { go-version-file: native/net/go.mod, cache: false }
       - run: sudo apt-get update -q && sudo apt-get install -yq tor && ci/live.sh "$(command -v tor)"
   desktop:
@@ -31,10 +56,11 @@ jobs:
     defaults: { run: { shell: bash } }
     env: { CGO_ENABLED: '0' }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
         with: { go-version-file: native/net/go.mod, cache: false }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with: { node-version: 22 }
       - run: cd native/net && go vet ./... && go test ./...
       - run: for p in ${{ matrix.parts }}; do ci/desktop-parts.sh $p; done
@@ -44,41 +70,59 @@ jobs:
           set -- ${{ matrix.parts }}
           (echo on; sleep 8; echo off; sleep 1) | desktop/bin/$1/strata-ble* | tee said.txt || true
           grep -q '^state ' said.txt
-      - run: cd desktop && npm ci && node node_modules/electron/install.js && npx electron-builder --publish never ${{ matrix.flags }}
+      - run: cd desktop && npm ci && node node_modules/electron/install.js && npx electron-builder --publish never ${{ matrix.flags }} && ../ci/testable.sh ${{ matrix.flags }}
         env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
-      - name: Run two copies against each other over the real Tor network
+      - name: Install the app people get, and try to misuse it
+        run: |
+          cd desktop
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Install it the way people do. It must need no answers.
+            MSYS2_ARG_CONV_EXCL='*' dist/Strata-windows-setup.exe /S
+            for i in $(seq 60); do APP="$(find "$(cygpath "$LOCALAPPDATA")/Programs" -name Strata.exe 2>/dev/null | head -1)"; [ -n "$APP" ] && break; sleep 2; done
+            sleep 10; echo "Installed: $APP"; test -n "$APP"; taskkill //F //IM Strata.exe || true; APP="$(cygpath -w "$APP")"
+          else
+            A="$PWD/dist/mac-universal/Strata.app"; APP="$A/Contents/MacOS/Strata"
+            codesign --verify --deep "$A"
+            for f in "$APP" "$A"/Contents/Resources/bin/{strata-core,strata-ble,tor/tor}; do lipo "$f" -verify_arch arm64 x86_64; done
+          fi
+          node test-hardened.mjs "$APP"
+        timeout-minutes: 10
+      - name: Run two copies against each other over the real Tor network, and try the lock
         run: |
           cd desktop
           if [ "$RUNNER_OS" = Windows ]; then
             # Windows Server keeps microphones off until told otherwise
             for k in 'HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone' 'HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged' 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'; do MSYS2_ARG_CONV_EXCL='*' reg add "$k" /v Value /t REG_SZ /d Allow /f; done
-            # Install it the way people do. It must need no answers.
-            MSYS2_ARG_CONV_EXCL='*' dist/Strata-windows-setup.exe /S
-            for i in $(seq 60); do APP="$(find "$(cygpath "$LOCALAPPDATA")/Programs" -name Strata.exe 2>/dev/null | head -1)"; [ -n "$APP" ] && break; sleep 2; done
-            sleep 10; echo "Installed: $APP"; test -n "$APP"; export APP="$(cygpath -w "$APP")"
+            export APP="$(cygpath -w "$PWD/dist-test/win-unpacked/Strata.exe")"
           else
-            A="$PWD/dist/mac-universal/Strata.app"; export APP="$A/Contents/MacOS/Strata"
-            codesign --verify --deep "$A"
-            for f in "$APP" "$A"/Contents/Resources/bin/{strata-core,strata-ble,tor/tor}; do lipo "$f" -verify_arch arm64 x86_64; done
+            export APP="$PWD/dist-test/mac-universal/Strata.app/Contents/MacOS/Strata"; tar -czf testable.tgz -C dist-test mac-universal
           fi
+          node test-lock.mjs shots
           node test.mjs shots || node test.mjs shots
-        timeout-minutes: 25
-      - uses: actions/upload-artifact@v4
+        timeout-minutes: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with: { name: 'desktop-${{ matrix.name }}', path: "desktop/dist/*.dmg\ndesktop/dist/*.exe\ndesktop/shots" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: matrix.name == 'mac'
+        with: { name: testable-mac, path: desktop/testable.tgz, retention-days: 1 }
   mac-intel:  # the same download, on the other kind of Mac
     needs: desktop
     runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with: { node-version: 22 }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with: { name: desktop-mac, path: got }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { name: testable-mac, path: testable }
       - name: Open the download and run two copies against each other
         run: |
           hdiutil attach -nobrowse -mountpoint /tmp/strata "$(find got -name Strata-mac.dmg)" && cp -R /tmp/strata/Strata.app "$RUNNER_TEMP/"
-          cd desktop && npm ci && export APP="$RUNNER_TEMP/Strata.app/Contents/MacOS/Strata"
+          cd desktop && npm ci && node test-hardened.mjs "$RUNNER_TEMP/Strata.app/Contents/MacOS/Strata"
+          tar -xzf ../testable/testable.tgz -C "$RUNNER_TEMP" && export APP="$RUNNER_TEMP/mac-universal/Strata.app/Contents/MacOS/Strata"
           node test.mjs shots || node test.mjs shots
         timeout-minutes: 30
   linux:
@@ -90,29 +134,37 @@ jobs:
           - { os: ubuntu-24.04-arm, arch: arm64, file: Strata-linux-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
         with: { go-version-file: native/net/go.mod, cache: false }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with: { node-version: 22 }
       - run: sudo apt-get update -q && sudo apt-get install -yq xvfb xdotool gnome-keyring dbus-x11 desktop-file-utils tor bluez bluez-test-tools
       - run: cd desktop/ble/linux && go vet . && go mod verify
       - run: ci/desktop-parts.sh linux-${{ matrix.arch }}
-      - run: cd desktop && npm ci && node node_modules/electron/install.js && npx electron-builder --publish never --linux --${{ matrix.arch }} -c.linux.artifactName='${{ matrix.file }}.${ext}'
-      - name: Install it, and try what only Linux does
+      - run: cd desktop && npm ci && node node_modules/electron/install.js && npx electron-builder --publish never --linux --${{ matrix.arch }} -c.linux.artifactName='${{ matrix.file }}.${ext}' && ../ci/testable.sh --linux --${{ matrix.arch }}
+      - name: Install the app people get, and try to misuse it
         run: |
           sudo apt-get install -yq "./desktop/dist/${{ matrix.file }}.deb" && desktop-file-validate /usr/share/applications/strata.desktop
+          cd desktop && xvfb-run -a ../ci/keyring.sh node test-hardened.mjs /opt/Strata/strata
+      - name: Try what only Linux does, and the lock
+        run: |
+          # Ubuntu lets only programs it knows use the browser engine's sandbox, so the testable copy borrows the installed place.
+          sudo rsync -a --delete desktop/dist-test/linux*unpacked/ /opt/Strata/ && sudo chown root:root /opt/Strata/chrome-sandbox && sudo chmod 4755 /opt/Strata/chrome-sandbox
           cd desktop && export APP=/opt/Strata/strata
           xvfb-run -a dbus-run-session -- node test-linux.mjs shots
           xvfb-run -a ../ci/keyring.sh node test-linux.mjs shots
+          xvfb-run -a ../ci/keyring.sh node test-lock.mjs shots
       - name: Run two copies against each other over the real Tor network
         run: cd desktop && export APP=/opt/Strata/strata && (xvfb-run -a ../ci/keyring.sh node test.mjs shots || xvfb-run -a ../ci/keyring.sh node test.mjs shots)
         timeout-minutes: 25
       - name: Try the AppImage, without the installed app
         run: |
-          sudo apt-get remove -yq strata && cd desktop
-          export APPIMAGE_FILE="$PWD/dist/${{ matrix.file }}.AppImage" APP="$PWD/dist/${{ matrix.file }}.AppImage"
-          xvfb-run -a dbus-run-session -- node test-linux.mjs shots
+          sudo apt-get remove -yq strata; sudo rm -rf /opt/Strata; cd desktop
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          xvfb-run -a ../ci/keyring.sh node test-hardened.mjs "dist/${{ matrix.file }}.AppImage"
+          desktop-file-validate "$HOME/.local/share/applications/strata.desktop" && grep -q "${{ matrix.file }}.AppImage" "$HOME/.local/share/applications/strata.desktop"
       - name: Install it on the oldest systems we name
         if: matrix.arch == 'x64'
         run: |
@@ -128,14 +180,15 @@ jobs:
           python3 test/bluez.py "$PWD/desktop/bin/linux-x64/strata-ble"
           RADIO="$PWD/desktop/bin/linux-x64/strata-ble" test/desktop.sh shots-bluetooth
         timeout-minutes: 15
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with: { name: 'linux-${{ matrix.arch }}', path: "desktop/dist/*.deb\ndesktop/dist/*.AppImage\ndesktop/shots*" }
   ios:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
         with: { go-version-file: native/net/go.mod, cache: false }
       - run: brew install xcodegen
       - run: cd ios && ./prepare.sh && xcodegen
@@ -150,21 +203,36 @@ jobs:
           ci/tor-bundle.sh macos-aarch64 "$RUNNER_TEMP/peer" && (cd native/net && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/peer/core" ./desktop)
           python3 ci/ios-smoke.py ios/build/sim/Build/Products/Debug-iphonesimulator/Strata.app "$RUNNER_TEMP/peer/core" "$RUNNER_TEMP/peer/tor/tor" ios/shots
         timeout-minutes: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with: { name: ios, path: "ios/build/*.ipa\nios/shots" }
   release:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
-    needs: [desktop, mac-intel, linux, ios]
+    needs: [offline, desktop, mac-intel, linux, ios]
     runs-on: ubuntu-24.04
+    environment: release  # the owner can ask for a person's approval here, under Settings, Environments
+    permissions: { contents: write, id-token: write, attestations: write }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { path: got }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with: { persist-credentials: false }
+      - run: sudo apt-get update -q && sudo apt-get install -yq apksigner
+      - name: Check who signed the Android app, and that it was built from this source
+        env: { APK_SIGNER_SHA256: '${{ vars.APK_SIGNER_SHA256 }}' }
+        run: ci/verify-apk.sh android/Strata-android.apk
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with: { path: got, pattern: '{desktop-*,linux-*,ios}' }
+      - name: Collect the files
+        run: |
+          mkdir files && find got -type f \( -name 'Strata-*.dmg' -o -name 'Strata-*.exe' -o -name 'Strata-*.ipa' -o -name 'Strata-*.deb' -o -name 'Strata-*.AppImage' \) -exec mv {} files/ \;
+          cp android/Strata-android.apk files/ && cd files
+          for f in Strata-android.apk Strata-mac.dmg Strata-windows-setup.exe Strata-ios-unsigned.ipa Strata-linux.deb Strata-linux.AppImage Strata-linux-arm64.deb Strata-linux-arm64.AppImage; do test -s "$f"; done
+          test $(ls | wc -l) = 8 && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Record publicly which source and which run these files came from
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be  # v2
+        with: { subject-path: 'files/*' }
       - name: Publish
         env: { GH_TOKEN: '${{ github.token }}', VERSION: '${{ inputs.version }}' }
         run: |
           N="${VERSION:-$GITHUB_REF_NAME}" && V="v${N#v}"
-          mkdir files && find got -name 'Strata-*.dmg' -exec mv {} files/ \; && find got -name 'Strata-*.exe' -exec mv {} files/ \; && find got \( -name 'Strata-*.ipa' -o -name 'Strata-*.deb' -o -name 'Strata-*.AppImage' \) -exec mv {} files/ \;
-          cp android/Strata-android.apk files/ && cd files && test $(ls | wc -l) = 8 && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-          gh release create "$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Strata ${V#v}" --notes-file ../docs/RELEASE.md *
+          echo "$V" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+          cd files && gh release create "$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Strata ${V#v}" --notes-file ../docs/RELEASE.md *

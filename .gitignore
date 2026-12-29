@@ -3,6 +3,7 @@ node_modules/
 /native/out/
 /desktop/bin/
 /desktop/dist/
+/desktop/dist-test/
 /desktop/shots/
 /ios/build/
 /ios/shots/

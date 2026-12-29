@@ -10,12 +10,17 @@ KEYSTORE=${KEYSTORE:-$HOME/.strata-signing.jks}
 : "${KEYPASS:?set KEYPASS to a password for the signing keystore}"
 export KEYPASS
 [ -f native/out/libtor.so ] || { echo "build native/out/libtor.so first, see above"; exit 1; }
-rm -rf out && mkdir -p out/classes out/lib/arm64-v8a
+rm -rf out && mkdir -p out/classes out/lib/arm64-v8a out/res/raw
+# Android plays sounds from its own kind of folder, so they move there instead of being packed twice.
+cp -r assets out/assets
+# What this was built from, for ci/verify-apk.sh.
+printf 'source %s\nlibtor %s\n' "$(ci/source-hash.sh)" "$(sha256sum native/out/libtor.so | cut -d' ' -f1)" > out/assets/source.txt
+for f in out/assets/ui/*.wav; do mv "$f" "out/res/raw/$(basename "$f" | tr - _)"; done
 cp native/out/libtor.so out/lib/arm64-v8a/
 (cd native/net && CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o ../../out/lib/arm64-v8a/libstratanet.so .)
 javac --release 8 -encoding utf-8 -classpath "$JAR" -d out/classes $(find src -name '*.java')
 dalvik-exchange --dex --min-sdk-version=26 --output=out/classes.dex out/classes
-aapt package -f -M AndroidManifest.xml -S res -A assets -I "$JAR" -F out/unaligned.apk
+aapt package -f -M AndroidManifest.xml -S res -S out/res --auto-add-overlay -A out/assets -I "$JAR" -F out/unaligned.apk
 python3 manifest.py out/unaligned.apk
 (cd out && aapt add unaligned.apk classes.dex lib/arm64-v8a/libtor.so lib/arm64-v8a/libstratanet.so >/dev/null)
 zipalign -f 4 out/unaligned.apk out/aligned.apk
