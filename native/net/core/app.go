@@ -145,6 +145,9 @@ func (a *App) Handle(message []byte) {
 				x.node.networkChanged(i == 0)
 			}
 		}()
+	case "lock": // by the program around us: until it says otherwise, only calls can be seen and answered
+		a.api.locked.Store(q.A == "1")
+		a.changed()
 	case "wake": // the system may have closed our sockets while we were suspended
 		go func() {
 			for i, x := range a.api.p.all() {
@@ -171,7 +174,14 @@ func (a *App) saveTo(who, blob, path string) (ok bool) {
 		return false
 	}
 	var f *attachment
-	x.node.with(func() { f = x.node.attachment(blob) })
+	mine := false
+	x.node.with(func() {
+		for _, m := range x.node.messages {
+			if m.File != nil && m.File.Blob == blob {
+				f, mine = m.File, m.From == x.node.fp
+			}
+		}
+	})
 	if f == nil {
 		return false
 	}
@@ -179,7 +189,14 @@ func (a *App) saveTo(who, blob, path string) (ok bool) {
 	if err != nil {
 		return false
 	}
-	defer out.Close()
+	defer func() {
+		if out.Close() != nil || ok && !mine && markForeign(path) != nil {
+			ok = false
+		}
+		if !ok {
+			os.Remove(path) // half a file, or one without its warning
+		}
+	}()
 	for i := range f.pieces() {
 		b, err := x.disk.getPiece(blob, i)
 		if err != nil {
@@ -213,14 +230,17 @@ func (a *App) changed() {
 	}
 }
 
+// tone is the sound someone chose for news: a name, "none", or nothing for the system's own.
+func (a *App) tone() string { return a.api.p.current().node.setting("tone") }
+
 func (a *App) message() {
-	a.emit("news", obj{"title": "New message", "text": "Open Strata to read it"})
+	a.emit("news", obj{"title": "New message", "text": "Open Strata to read it", "sound": a.tone()})
 }
 func (a *App) request() {
-	a.emit("news", obj{"title": "Someone wants to connect", "text": "Open Strata to see who"})
+	a.emit("news", obj{"title": "Someone wants to connect", "text": "Open Strata to see who", "sound": a.tone()})
 }
 func (a *App) plan(news string) {
-	a.emit("news", obj{"title": news, "text": "Open Strata to see it", "calendar": true})
+	a.emit("news", obj{"title": news, "text": "Open Strata to see it", "calendar": true, "sound": a.tone()})
 }
 
 func (a *App) callChanged() {
@@ -237,7 +257,7 @@ func (a *App) callChanged() {
 	} else {
 		a.sound.stop()
 	}
-	a.emit("line", obj{"ringing": ringing, "talking": talking})
+	a.emit("line", obj{"ringing": ringing, "talking": talking, "ring": a.api.p.current().node.setting("ring")})
 	a.changed()
 }
 
@@ -256,7 +276,7 @@ func (a *App) remind() {
 		var due []string
 		x.node.with(func() { due = x.node.remind(now()) })
 		for _, s := range due {
-			a.emit("news", obj{"title": s + pick(x == cur, "", ", for another identity"), "text": "Open Strata to see it", "calendar": true, "always": true})
+			a.emit("news", obj{"title": s + pick(x == cur, "", ", for another identity"), "text": "Open Strata to see it", "calendar": true, "always": true, "sound": a.tone()})
 		}
 	}
 }
@@ -270,13 +290,14 @@ func (a *App) handOver() {
 	for _, x := range a.api.p.all() {
 		x.node.with(func() { l = append(l, x.node.upcoming()...) })
 	}
-	s := text(l)
+	sound := a.tone()
+	s := text(l) + sound
 	a.mu.Lock()
 	same := s == a.planned
 	a.planned = s
 	a.mu.Unlock()
 	if !same {
-		a.emit("reminders", obj{"list": l})
+		a.emit("reminders", obj{"list": l, "sound": sound})
 	}
 }
 
@@ -364,8 +385,8 @@ func (a *App) speaker() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.loud }
 
 func (a *App) tell(name string, details obj) { a.emit(name, details) }
 
-func (a *App) confirm(who *profile, why string, fresh bool, done func(secret, problem string)) {
-	a.ask("confirm", obj{"who": who.id, "why": why, "fresh": fresh}, done)
+func (a *App) confirm(who *profile, why, detail string, fresh bool, done func(secret, problem string)) {
+	a.ask("confirm", obj{"who": who.id, "why": why, "detail": detail, "fresh": fresh}, done)
 }
 
 func (a *App) engine(who *profile, id, op, args, phrase string) {

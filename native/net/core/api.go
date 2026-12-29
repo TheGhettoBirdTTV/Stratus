@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,7 +23,8 @@ type platform interface {
 	setSpeaker(on bool)
 	speaker() bool
 	tell(name string, details obj) // small requests with no answer: share, copy, icon, look, camera, mic, save, shareApp
-	confirm(who *profile, why string, fresh bool, done func(secret, problem string))
+	// detail is what will happen, in full, for a payment. It comes from the engine that signs, not from the screens.
+	confirm(who *profile, why, detail string, fresh bool, done func(secret, problem string))
 	engine(who *profile, job, op, args, phrase string)
 	push(script string)
 	bluetooth()
@@ -36,9 +38,22 @@ type api struct {
 	audio  *phoneAudio
 	device string
 
-	mu   sync.Mutex
-	jobs map[string]*job
+	locked atomic.Bool // by a password for the app: only calls can be seen and answered
+
+	mu     sync.Mutex
+	jobs   map[string]*job
+	quoted quotedPayment
 }
+
+// quotedPayment is the last payment the engine worked out, which is the only one it will sign.
+type quotedPayment struct {
+	who        *profile
+	id, prompt string
+}
+
+var tuneName = regexpMust(`^(tone|ring)-[a-z]{1,20}$`)
+
+var whileLocked = []string{"state", "levels", "answer", "hangup", "mute", "speaker", "look"}
 
 type job struct {
 	who    *profile
@@ -76,6 +91,9 @@ func (a *api) call(method, x, y string) (answer string) {
 			answer = text(obj{"error": "That did not work. Try again."})
 		}
 	}()
+	if a.locked.Load() && !slices.Contains(whileLocked, method) {
+		return "{}"
+	}
 	r := a.do(method, x, y)
 	if r == nil {
 		return "{}"
@@ -128,13 +146,15 @@ func (a *api) do(method, x, y string) (out obj) {
 		a.p.switchTo(x)
 		return nil
 	case "newIdentity":
-		icon, blue, count := n.setting("icon"), n.setting("bluetooth"), len(a.p.all())
+		icon, blue, tone, ring, count := n.setting("icon"), n.setting("bluetooth"), n.setting("tone"), n.setting("ring"), len(a.p.all())
 		p := a.p.add(x)
 		// A different look by default, so it is obvious who you are being.
 		p.node.with(func() {
 			p.node.set("look", looks[count%len(looks)])
 			p.node.set("icon", icon)
 			p.node.set("bluetooth", blue)
+			p.node.set("tone", tone)
+			p.node.set("ring", ring)
 		})
 		return nil
 	case "erase":
@@ -169,7 +189,7 @@ func (a *api) do(method, x, y string) (out obj) {
 		}
 		if x == "bluetooth" {
 			for _, p := range a.p.all() {
-				p.node.with(func() { p.node.set(x, y) })
+				must(p.node.with(func() { p.node.set(x, y) }))
 			}
 			a.phone.bluetooth()
 			if s := a.phone.radioState(); y == "" && (s == "denied" || s == "off") {
@@ -177,18 +197,23 @@ func (a *api) do(method, x, y string) (out obj) {
 			}
 			return nil
 		}
-		if x == "icon" {
-			for _, p := range a.p.all() {
-				p.node.with(func() { p.node.set(x, y) })
+		if x == "icon" || x == "tone" || x == "ring" {
+			if x != "icon" && y != "" && y != "none" && !tuneName.MatchString(y) {
+				fail("Unknown sound")
 			}
-			a.phone.tell("icon", obj{"name": y})
+			for _, p := range a.p.all() {
+				must(p.node.with(func() { p.node.set(x, y) }))
+			}
+			if x == "icon" {
+				a.phone.tell("icon", obj{"name": y})
+			}
 			return nil
 		}
 	case "wallet":
 		a.wallet(who, x, y)
 		return nil
 	}
-	n.with(func() {
+	err := n.with(func() {
 		switch method {
 		case "chat":
 			out = a.chat(n, x)
@@ -219,7 +244,9 @@ func (a *api) do(method, x, y string) (out obj) {
 		case "group":
 			out = obj{"id": n.createGroup(x, strings.Split(y, ",")).ID}
 		case "remove":
-			n.remove(x)
+			n.remove(x, y == "fresh")
+		case "saveAgain":
+			n.saveAgain()
 		case "verify":
 			if c := n.contacts.get(x); c != nil {
 				c.Verified = y == "1"
@@ -247,6 +274,8 @@ func (a *api) do(method, x, y string) (out obj) {
 			n.sendFile(x, f[0], f[1], f[2], f[3], number(f[4]), number(f[5]), number(f[6]), wave, unbase64(f[8]), strings.TrimSpace(f[9]))
 		case "download":
 			n.download(x, y == "1")
+		case "join":
+			n.join(x)
 		case "groupAdd":
 			n.addToGroup(x, strings.Split(y, ","))
 		case "groupRemove":
@@ -295,8 +324,22 @@ func (a *api) do(method, x, y string) (out obj) {
 			fail("Unknown action")
 		}
 	})
+	if err != nil {
+		fail(map[string]string{
+			"resetInvite": "That did not work: the change could not be saved, so your old invite still works. Try again.",
+			"remove":      pick(n.isBlocked(x), stillBlocked, errNotSaved.Error()),
+			"decline":     stillBlocked,
+			"send":        "That could not be saved, so it was not sent. This device may be full.",
+			"sendFile":    "That could not be saved, so it was not sent. This device may be full.",
+			"saveAgain":   "It still cannot be saved. Make some space on this device and try again.",
+			"verify":      "That could not be saved, so they are still shown as before. Try again.",
+			"accept":      "That could not be saved, so they are not a contact yet. Try again.",
+		}[method], errNotSaved.Error())
+	}
 	return
 }
+
+func (n *Node) isBlocked(fp string) (yes bool) { n.with(func() { yes = n.blocked[fp] }); return }
 
 // whole is an attachment's decrypted contents.
 func (n *Node) whole(f *attachment) []byte {
@@ -353,8 +396,22 @@ func (a *api) wallet(who *profile, id, request string) {
 		fail("This identity has no wallet yet.")
 	}
 	start()
+	detail := ""
+	if op == "sign" {
+		var q struct{ ID string }
+		json.Unmarshal([]byte(args), &q)
+		a.mu.Lock()
+		if a.quoted.who == who && a.quoted.id == q.ID && q.ID != "" {
+			detail = a.quoted.prompt
+		}
+		a.mu.Unlock()
+		if detail == "" { // never ask for a password without saying what for
+			a.finish(id, obj{"error": "That took a while and the numbers may have changed. Start the payment again."})
+			return
+		}
+	}
 	why := map[string]string{"sign": "Confirm this payment", "reveal": "Show the recovery phrase", "forget": "Remove this wallet"}[op]
-	a.phone.confirm(who, pick(fresh, "Protect your wallet", why), fresh, func(secret, problem string) {
+	a.phone.confirm(who, pick(fresh, "Protect your wallet", why), detail, fresh, func(secret, problem string) {
 		if problem != "" {
 			a.finish(id, obj{"error": problem})
 			return
@@ -365,12 +422,18 @@ func (a *api) wallet(who *profile, id, request string) {
 			return
 		}
 		if op == "forget" {
-			who.disk.forgetPhrase()
-			who.node.with(func() {
+			if err := who.node.with(func() {
 				for _, k := range []string{"wallet", "walletBtc", "walletLog", "walletSafe"} {
 					who.node.set(k, "")
 				}
-			})
+			}); err != nil {
+				a.finish(id, obj{"error": errNotSaved.Error()})
+				return
+			}
+			if err := who.disk.forgetPhrase(); err != nil {
+				a.finish(id, obj{"error": "The wallet is gone from Strata, but its file could not be deleted from this device."})
+				return
+			}
 			a.finish(id, obj{})
 			return
 		}
@@ -393,6 +456,13 @@ func (a *api) walletDone(id, result, phrase string) {
 	if j == nil {
 		return
 	}
+	if j.op == "quote" {
+		var q struct{ ID, Prompt string }
+		json.Unmarshal([]byte(result), &q)
+		a.mu.Lock()
+		a.quoted = quotedPayment{j.who, q.ID, q.Prompt}
+		a.mu.Unlock()
+	}
 	if phrase != "" {
 		if j.op != "create" && j.op != "restore" {
 			return
@@ -403,13 +473,14 @@ func (a *api) walletDone(id, result, phrase string) {
 		}
 		if back != phrase { // before any money depends on it
 			result = text(obj{"error": "The wallet could not be stored safely, so it was not created."})
-		} else {
-			j.who.node.with(func() {
-				j.who.node.set("wallet", result)
-				if j.op == "restore" {
-					j.who.node.set("walletSafe", "1")
-				}
-			})
+		} else if j.who.node.with(func() {
+			j.who.node.set("wallet", result)
+			if j.op == "restore" {
+				j.who.node.set("walletSafe", "1")
+			}
+		}) != nil {
+			j.who.disk.forgetPhrase()
+			result = text(obj{"error": "The wallet could not be stored safely, so it was not created."})
 		}
 	}
 	a.finish(id, json.RawMessage(result))
@@ -468,6 +539,15 @@ func (a *api) state() obj {
 				"since": k.since, "joined": joined, "muted": muted, "speaker": a.phone.speaker(), "as": pick(len(everyone) > 1, n.name, "")}
 		})
 	}
+	if a.locked.Load() { // the call itself, without pictures or which identity it is for
+		if c, ok := now.(obj); ok {
+			c["pic"], c["as"] = "", ""
+			for _, j := range c["joined"].([]obj) {
+				j["pic"] = ""
+			}
+		}
+		return obj{"locked": true, "device": a.device, "call": now, "look": a.p.current().node.setting("look")}
+	}
 	cur := a.p.current()
 	people, chats, requests := []obj{}, []obj{}, []obj{}
 	for _, p := range everyone {
@@ -493,18 +573,23 @@ func (a *api) state() obj {
 		for _, c := range n.requests.all() {
 			requests = append(requests, obj{"fp": c.FP, "name": c.Name})
 		}
-		out = obj{"locked": false, "device": a.device, "name": n.name, "fp": n.fp, "pic": n.face, "tor": n.torPercent, "ready": n.isReady(), "look": n.settings["look"], "wallet": n.settings["wallet"] != "",
-			"icon": n.settings["icon"], "internet": n.hasNetwork(), "bluetooth": obj{"on": n.settings["bluetooth"] != "off", "state": a.phone.radioState(), "near": len(n.near)}, "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now}
+		out = obj{"locked": false, "device": a.device, "name": n.name, "fp": n.fp, "pic": n.face, "tor": n.torPercent, "ready": n.isReady(), "look": n.settings["look"], "tone": n.settings["tone"], "ring": n.settings["ring"], "wallet": n.settings["wallet"] != "",
+			"icon": n.settings["icon"], "internet": n.hasNetwork(), "unsaved": n.journal.problem, "bluetooth": obj{"on": n.settings["bluetooth"] != "off", "state": a.phone.radioState(), "near": len(n.near)}, "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now}
 	})
 	return out
 }
 
 func (n *Node) summary(id, name string, g *group, c *contact, m *message) obj {
-	s := obj{"id": id, "pic": n.faceOf(id), "name": name, "group": g != nil, "out": g != nil && g.Out, "admin": g != nil && g.Admin == n.fp && len(g.Members) > 1, "size": 0,
+	s := obj{"id": id, "by": "", "pic": n.faceOf(id), "name": name, "group": g != nil, "out": g != nil && g.Out, "admin": g != nil && g.Admin == n.fp && len(g.Members) > 1, "size": 0,
 		"online": g == nil && n.conn(id) != nil, "nearby": n.isNearby(id), "accepted": c == nil || c.Accepted, "verified": c != nil && c.Verified, "unread": n.unread[id], "hidden": n.hidden[id],
 		"text": preview(m), "time": 0, "mine": false, "note": false, "from": ""}
 	if g != nil {
 		s["size"] = len(g.Members)
+	}
+	if n.invited(id) {
+		s["by"] = n.title(n.settings["ask:"+id])
+		s["text"] = "Invited by " + n.title(n.settings["ask:"+id])
+		m = nil
 	}
 	if m != nil {
 		s["time"], s["mine"], s["note"], s["from"] = m.Time, m.From == n.fp, m.Note, n.title(m.From)
@@ -526,10 +611,14 @@ func (a *api) chat(n *Node, id string) obj {
 	if g != nil {
 		for _, f := range g.Members {
 			me := f == n.fp
-			members = append(members, obj{"fp": f, "pic": n.faceOf(f), "admin": f == g.Admin, "name": pick(me, n.name, n.title(f)), "me": me, "online": me || n.conn(f) != nil})
+			members = append(members, obj{"fp": f, "pic": n.faceOf(f), "admin": f == g.Admin, "name": pick(me, n.name, n.title(f)), "me": me, "known": me || n.contacts.has(f) && n.contacts.get(f).Direct, "online": me || n.conn(f) != nil})
 		}
 	}
-	return obj{"id": id, "pic": n.faceOf(id), "name": n.title(id), "group": g != nil, "out": g != nil && g.Out, "admin": g != nil && g.Admin == n.fp, "members": members,
+	by := ""
+	if n.invited(id) {
+		by = n.title(n.settings["ask:"+id])
+	}
+	return obj{"id": id, "by": by, "pic": n.faceOf(id), "name": n.title(id), "group": g != nil, "out": g != nil && g.Out, "admin": g != nil && g.Admin == n.fp, "members": members,
 		"online": g == nil && n.conn(id) != nil, "nearby": n.isNearby(id), "accepted": c == nil || c.Accepted, "verified": c != nil && c.Verified, "plans": a.plans(n, id), "messages": messages}
 }
 
@@ -590,6 +679,9 @@ func (a *api) picture(path string) (kind string, b []byte) {
 			kind, b = "", nil
 		}
 	}()
+	if a.locked.Load() {
+		return "", nil
+	}
 	what, name, _ := strings.Cut(path, "/")
 	if what == "face" {
 		for _, p := range a.p.all() {

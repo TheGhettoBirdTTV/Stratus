@@ -3,6 +3,7 @@ package core
 import (
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 var groupID = regexp.MustCompile(`^g[0-9a-f]{32}$`)
@@ -86,10 +87,69 @@ func (n *Node) acceptGroup(from *contact, id string, r *reader) bool {
 		return false
 	}
 	n.meet(l)
-	n.groups.set(id, &group{ID: id, Name: name, Admin: from.FP, Version: 1, Members: append([]string(nil), l.keys...)})
+	g := &group{ID: id, Name: name, Admin: from.FP, Version: 1, Members: append([]string(nil), l.keys...)}
+	n.groups.set(id, g)
+	n.askFirst(g, from.FP)
 	n.save()
 	n.updateAllowed()
 	return true
+}
+
+// ---- being asked ----
+// Someone we know can put us in a group, but until we have said yes it is only an invitation: it does not ring, remind or
+// notify, fetches nothing, and we neither call nor answer the people in it whom we do not know ourselves.
+
+func (n *Node) invited(gid string) bool { return n.settings["ask:"+gid] != "" }
+
+func (n *Node) askFirst(g *group, by string) {
+	n.settings["ask:"+g.ID] = by
+	n.unread[g.ID] = 1
+	n.announceNews(n.events.message)
+}
+
+func (n *Node) mustJoin(chat string) {
+	if n.invited(chat) {
+		fail("Join this group first.")
+	}
+}
+
+func (n *Node) join(gid string) {
+	if !n.invited(gid) {
+		return
+	}
+	var fresh []*contact
+	for _, f := range n.peers(gid) {
+		if c := n.contacts.get(f); c != nil && !n.reachable(c) {
+			fresh = append(fresh, c)
+		}
+	}
+	delete(n.settings, "ask:"+gid)
+	delete(n.unread, gid)
+	n.save()
+	n.updateAllowed()
+	for _, c := range fresh {
+		n.admit(c)
+	}
+	n.changed()
+}
+
+// reachable: whether we call them and let them in. People we know, those in a group we joined, and whoever is still owed
+// the news that we left one.
+func (n *Node) reachable(c *contact) bool {
+	if c.Direct {
+		return true
+	}
+	for _, g := range n.groups.all() {
+		if !g.Out && !n.invited(g.ID) && g.has(c.FP) {
+			return true
+		}
+	}
+	for _, p := range n.pending {
+		if p.Peer == c.FP && strings.HasPrefix(p.ID, "u") {
+			return true
+		}
+	}
+	return false
 }
 
 func (n *Node) note(chat, text string) {
@@ -215,6 +275,7 @@ func (n *Node) leaveGroup(g *group) {
 		}
 	}
 	n.groups.del(g.ID)
+	delete(n.settings, "ask:"+g.ID)
 	n.leftGroups[g.ID] = g.Version
 }
 
@@ -246,6 +307,7 @@ func (n *Node) acceptGroupSet(sender *contact, r *reader) bool {
 		n.groups.set(id, g)
 		learn(g)
 		n.note(id, n.title(sender.FP)+" added you")
+		n.askFirst(g, sender.FP)
 	} else {
 		if version <= g.Version {
 			return true
@@ -263,10 +325,12 @@ func (n *Node) acceptGroupSet(sender *contact, r *reader) bool {
 				n.dropMember(g, f)
 			}
 			g.Out, g.Version = true, version
+			delete(n.settings, "ask:"+id)
 		} else {
 			if g.Out {
 				g.Out = false
 				n.note(id, who+" added you")
+				n.askFirst(g, sender.FP)
 			} else {
 				for _, c := range l.all() {
 					if !g.has(c.FP) {

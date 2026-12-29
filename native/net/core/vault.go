@@ -60,11 +60,19 @@ func writeFile(path string, b []byte) error {
 	if err == nil {
 		err = f.Sync()
 	}
-	f.Close()
+	err = errors.Join(err, f.Close())
+	if err == nil {
+		err = os.Rename(path+".tmp", path)
+	}
 	if err != nil {
+		os.Remove(path + ".tmp")
 		return err
 	}
-	return os.Rename(path+".tmp", path)
+	if d, err := os.Open(filepath.Dir(path)); err == nil { // so that the new name survives a power cut; not every system can
+		d.Sync()
+		d.Close()
+	}
+	return nil
 }
 
 func openDisk(master []byte, dir, id string) (*disk, error) {
@@ -119,7 +127,9 @@ func (d *disk) load() []byte {
 	return b
 }
 
-func (d *disk) save(b []byte) { writeFile(filepath.Join(d.dir, "store.bin"), seal(d.aead, b, "store")) }
+func (d *disk) save(b []byte) error {
+	return writeFile(filepath.Join(d.dir, "store.bin"), seal(d.aead, b, "store"))
+}
 
 // ---- attachments: one file each, every piece sealed on its own and bound to its place ----
 
@@ -155,6 +165,14 @@ func (d *disk) getPiece(name string, index int) ([]byte, error) {
 		return nil, err
 	}
 	return unseal(d.aead, b[:n], name+"/"+strconv.Itoa(index))
+}
+
+func (d *disk) finishBlob(name string) error {
+	f, err := os.OpenFile(d.blob(name), os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
 }
 
 func (d *disk) deleteBlob(name string) { os.Remove(d.blob(name)) }
@@ -205,10 +223,21 @@ func (d *disk) getPhrase(secret string) (string, error) {
 	return string(b), err
 }
 
-func (d *disk) forgetPhrase() { os.Remove(filepath.Join(d.dir, "phrase.bin")) }
+func (d *disk) forgetPhrase() error {
+	if err := os.Remove(filepath.Join(d.dir, "phrase.bin")); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
 
-// erase destroys the key first: without it, whatever is left on the storage chip is noise.
-func eraseDisk(dir, id string) {
-	os.Remove(filepath.Join(dir, id, "key.bin"))
-	os.RemoveAll(filepath.Join(dir, id))
+// eraseDisk deletes an identity's files, its key first. It makes no promise about what the storage chip itself still holds.
+func eraseDisk(dir, id string) error {
+	if !identityName.MatchString(id) {
+		return errors.New("not an identity")
+	}
+	err := os.Remove(filepath.Join(dir, id, "key.bin"))
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return errors.Join(err, os.RemoveAll(filepath.Join(dir, id)))
 }

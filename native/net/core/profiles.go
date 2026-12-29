@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,23 +41,70 @@ var identityName = regexpMust(`^[0-9a-f]{8}$`)
 
 func (p *profiles) index() string { return filepath.Join(p.dir, "identities.txt") }
 
-// start opens every identity. The index names the current one, then all of them.
+// erasing lists identities whose removal was begun. They are the only ones a start ever deletes: anything else that is on
+// disk but not in the index stays untouched, because the index itself may be what went wrong.
+func (p *profiles) erasing() string { return filepath.Join(p.dir, "erasing.txt") }
+
+// readIndex returns the current identity and then all of them. A missing index is a first start only if there are no
+// identities either. A damaged one is rebuilt from what is there, and a file that cannot be read stops the start.
+func (p *profiles) readIndex() ([]string, error) {
+	b, err := os.ReadFile(p.index())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("the list of identities cannot be read: %w", err)
+	}
+	ids := strings.Fields(string(b))
+	good := len(ids) > 1 && len(ids) <= 1+maxIdentities && slices.Contains(ids[1:], ids[0])
+	for i, id := range ids {
+		good = good && identityName.MatchString(id) && (i == 0 || !slices.Contains(ids[i+1:], id))
+	}
+	if good {
+		return ids, nil
+	}
+	all, err := os.ReadDir(p.dir)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	for _, e := range all {
+		if _, err := os.Stat(filepath.Join(p.dir, e.Name(), "key.bin")); err == nil && identityName.MatchString(e.Name()) && !slices.Contains(p.begun(), e.Name()) {
+			found = append(found, e.Name())
+		}
+	}
+	if len(found) == 0 && len(b) > 0 {
+		return nil, errors.New("the list of identities is damaged")
+	}
+	if len(found) > maxIdentities {
+		return nil, errors.New("the list of identities is damaged, and there are more of them than there can be")
+	}
+	if len(found) > 0 {
+		return append([]string{found[0]}, found...), nil
+	}
+	id := hex.EncodeToString(random(4))
+	return []string{id, id}, nil
+}
+
+func (p *profiles) begun() []string {
+	b, _ := os.ReadFile(p.erasing())
+	return strings.Fields(string(b))
+}
+
+// start opens every identity.
 func (p *profiles) start() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := os.MkdirAll(p.dir, 0700); err != nil {
 		return err
 	}
-	b, err := os.ReadFile(p.index())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	ids, err := p.readIndex()
+	if err != nil {
 		return err
 	}
-	ids := strings.Fields(string(b))
-	if len(ids) < 2 {
-		id := hex.EncodeToString(random(4))
-		ids = []string{id, id}
-	}
+	_, err = os.Stat(p.index())
+	known := err == nil
 	for _, id := range ids[1:] {
+		if _, err := os.Stat(filepath.Join(p.dir, id, "key.bin")); known && err != nil {
+			return fmt.Errorf("an identity's key cannot be read: %w", err) // never quietly make a new one in its place
+		}
 		x, err := p.open(id)
 		if err != nil {
 			return err
@@ -65,37 +113,69 @@ func (p *profiles) start() error {
 			p.cur = x
 		}
 	}
-	// Anything not listed is left over from an interrupted erase.
-	if all, err := os.ReadDir(p.dir); err == nil && len(b) > 0 {
-		for _, e := range all {
-			if identityName.MatchString(e.Name()) && !slices.Contains(ids, e.Name()) {
-				eraseDisk(p.dir, e.Name())
-			}
-		}
+	if err := p.saveIndex(); err != nil && !known {
+		return err
 	}
-	p.saveIndex()
+	// Finish what was interrupted, now that the index is known to be good.
+	p.finishErasing()
 	p.tor.start()
 	return nil
 }
 
-func (p *profiles) open(id string) (*profile, error) {
+// finishErasing deletes every identity whose removal was begun and is in the index. What fails is tried again next time.
+func (p *profiles) finishErasing() error {
+	var failed error
+	left := ""
+	for _, id := range p.begun() {
+		if !identityName.MatchString(id) || slices.ContainsFunc(p.list, func(x *profile) bool { return x.id == id }) {
+			continue // still in use: the removal never got as far as the index
+		}
+		if err := errors.Join(eraseDisk(p.dir, id), p.tor.erase(id)); err != nil {
+			failed = errors.Join(failed, err)
+			left += id + "\n"
+		}
+	}
+	if left == "" {
+		if err := os.Remove(p.erasing()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failed = errors.Join(failed, err)
+		}
+		return failed
+	}
+	return errors.Join(failed, writeFile(p.erasing(), []byte(left)))
+}
+
+func (p *profiles) open(id string) (x *profile, err error) {
+	defer func() { // stored data that cannot be read
+		if e, bad := recover().(failure); bad {
+			x, err = nil, e
+		}
+	}()
 	d, err := openDisk(p.master, p.dir, id)
 	if err != nil {
 		return nil, err
 	}
-	x := &profile{id: id, node: newNode(d, p.events, &p.line), disk: d, paths: p.tor.pathsFor(id)}
+	x = &profile{id: id, node: newNode(d, p.events, &p.line), disk: d, paths: p.tor.pathsFor(id)}
 	x.node.start(x.paths)
 	p.tor.add(x.paths, x.node)
 	p.list = append(p.list, x)
 	return x, nil
 }
 
-func (p *profiles) saveIndex() {
+// undo takes back an identity that was just opened and could not be recorded.
+func (p *profiles) undo(x *profile) {
+	p.list = filter(p.list, func(y *profile) bool { return y != x })
+	p.tor.remove(x.paths)
+	x.node.stop()
+	eraseDisk(p.dir, x.id)
+	p.tor.erase(x.id)
+}
+
+func (p *profiles) saveIndex() error {
 	s := p.cur.id
 	for _, x := range p.list {
 		s += "\n" + x.id
 	}
-	writeFile(p.index(), []byte(s))
+	return writeFile(p.index(), []byte(s))
 }
 
 func (p *profiles) all() []*profile   { p.mu.Lock(); defer p.mu.Unlock(); return slices.Clone(p.list) }
@@ -114,8 +194,12 @@ func (p *profiles) find(id string) *profile {
 func (p *profiles) switchTo(id string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	was := p.cur
 	p.cur = p.find(id)
-	p.saveIndex()
+	if p.saveIndex() != nil {
+		p.cur = was
+		must(errNotSaved)
+	}
 	p.moveMesh()
 	go p.events.changed()
 }
@@ -134,16 +218,22 @@ func (p *profiles) add(name string) *profile {
 	if err != nil {
 		fail("That identity could not be created.")
 	}
-	x.node.with(func() { x.node.setName(name) })
-	x.node.reloadTor()
+	was := p.cur
 	p.cur = x
-	p.saveIndex()
+	if x.node.with(func() { x.node.setName(name) }) != nil || p.saveIndex() != nil {
+		p.cur = was
+		p.undo(x)
+		fail("That identity could not be saved, so it was not created. This device may be full.")
+	}
+	x.node.reloadTor()
 	p.moveMesh()
 	go p.events.changed()
 	return x
 }
 
-// erase destroys an identity for good. Erasing the only one leaves a blank one to start again with.
+// erase removes an identity. Erasing the only one leaves a blank one to start again with. First it is noted that this was
+// begun, then the index forgets it, and only then is anything deleted, so that it can be finished after an interruption
+// and no other identity is ever touched.
 func (p *profiles) erase(id string) {
 	for _, x := range p.all() {
 		if x.id == id {
@@ -152,29 +242,42 @@ func (p *profiles) erase(id string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	x := p.find(id)
-	p.list = filter(p.list, func(y *profile) bool { return y != x })
-	p.tor.remove(x.paths)
-	if len(p.list) == 0 {
+	const undone = "That could not be saved, so nothing was erased. Try again."
+	x, was, list := p.find(id), p.cur, slices.Clone(p.list)
+	if writeFile(p.erasing(), []byte(strings.Join(append(p.begun(), id), "\n"))) != nil {
+		fail(undone)
+	}
+	var blank *profile
+	if len(list) == 1 {
 		y, err := p.open(hex.EncodeToString(random(4)))
 		if err != nil {
-			p.list = append(p.list, x)
-			fail("That did not work. Try again.")
+			fail(undone)
 		}
-		p.cur = y
-	} else if p.cur == x {
+		blank = y
+	}
+	p.list = filter(p.list, func(y *profile) bool { return y != x })
+	if p.cur == x {
 		p.cur = p.list[0]
 	}
-	// Forget it in the index before destroying anything, so a crash half way cannot leave a broken identity behind.
-	p.saveIndex()
+	if p.saveIndex() != nil {
+		p.cur = was
+		if blank != nil {
+			p.undo(blank)
+		}
+		p.list = list
+		fail(undone)
+	}
+	p.tor.remove(x.paths)
 	p.list[0].node.reloadTor()
 	x.node.stop()
 	p.moveMesh()
-	eraseDisk(p.dir, id)
-	os.RemoveAll(x.paths.service)
+	err := p.finishErasing()
 	os.Remove(x.paths.listen)
 	go p.events.changed()
 	go p.events.callChanged()
+	if err != nil {
+		fail("It is gone from Strata, but some of its files could not be deleted yet. Strata tries again the next time it starts.")
+	}
 }
 
 // moveMesh lets only the identity on screen take part. The others' links are dropped, so nothing connects the two.

@@ -33,7 +33,32 @@ func (n *Node) newMeshKey() []byte {
 	return b
 }
 
+// recognisable: who may learn how to recognise us nearby, and whom we look for ourselves. Never someone we blocked, although
+// a group we share keeps them in our list, nor the strangers in a group we have not joined.
+func (n *Node) recognisable(fp string) bool {
+	c := n.contacts.get(fp)
+	return !n.blocked[fp] && c != nil && n.reachable(c)
+}
+
+// rotateOnce: until 0.9.2, blocking someone in a shared group told them the new key. Change it once more.
+func (n *Node) rotateOnce() {
+	if n.settings["mesh2"] != "" {
+		return
+	}
+	n.settings["mesh2"] = "1"
+	if len(n.blocked) > 0 {
+		for fp := range n.blocked {
+			delete(n.settings, "mesh:"+fp)
+		}
+		n.newMeshKey()
+		n.save()
+	}
+}
+
 func (n *Node) learnMeshKey(fp string, key []byte) {
+	if !n.recognisable(fp) {
+		return
+	}
 	if s := hex.EncodeToString(key); len(key) == 16 && n.settings["mesh:"+fp] != s {
 		n.settings["mesh:"+fp] = s
 		n.save()
@@ -51,6 +76,10 @@ func (n *Node) updateMesh() {
 	for _, c := range n.contacts.all() {
 		b, _ := hex.DecodeString(c.FP)
 		var keys [][]byte
+		if !n.recognisable(c.FP) {
+			w.put(b).i32(0)
+			continue
+		}
 		if k, err := hex.DecodeString(n.settings["mesh:"+c.FP]); err == nil && len(k) == 16 {
 			keys = append(keys, k)
 		}
@@ -123,7 +152,7 @@ func (n *Node) internet() bool   { return n.hasNetwork() && n.torPercent == 100 
 func (n *Node) sawNearby(fp string, hops int) {
 	n.with(func() {
 		c := n.contacts.get(fp)
-		if c == nil {
+		if c == nil || !n.recognisable(fp) {
 			return
 		}
 		if _, was := n.near[fp]; was != (hops > 0) {
@@ -169,4 +198,6 @@ func (n *Node) radio(what byte, id int, mtu int, b []byte) {
 }
 
 // private settings are never shown to the screens.
-func privateSetting(key string) bool { return strings.HasPrefix(key, "mesh") }
+func privateSetting(key string) bool {
+	return strings.HasPrefix(key, "mesh") || strings.HasPrefix(key, "ask:")
+}

@@ -31,7 +31,7 @@ func (n *Node) plansIn(chat string) []*plan {
 
 func (n *Node) active(p *plan) bool {
 	g, c := n.groups.get(p.Chat), n.contacts.get(p.Chat)
-	return p.Chat == "" || g != nil && !g.Out || c != nil && c.Direct
+	return p.Chat == "" || g != nil && !g.Out && !n.invited(p.Chat) || c != nil && c.Direct
 }
 
 func (n *Node) admin(chat string) bool {
@@ -85,6 +85,7 @@ func (n *Node) savePlan(id, chat string, meeting bool, title, notes string, at i
 	if at < 0 || at > farFuture || meeting && at == 0 {
 		fail("Choose a date and time.")
 	}
+	n.mustJoin(chat)
 	t := now()
 	var p *plan
 	if id == "" {
@@ -162,6 +163,7 @@ func (n *Node) markPlan(id string, value int) {
 	if p == nil || p.Gone || p.Version == 0 {
 		fail("That was deleted.")
 	}
+	n.mustJoin(p.Chat)
 	if !n.active(p) {
 		fail("You are no longer in this group.")
 	}
@@ -259,7 +261,7 @@ func (n *Node) dropTasks(g *group, heir string) {
 	})
 }
 
-func (n *Node) announce(news string) { n.later(func() { n.events.plan(news) }) }
+func (n *Node) announce(news string) { n.announceNews(func() { n.events.plan(news) }) }
 
 // acceptPlan returns whether to confirm it; without that it is sent again, for when the group's own news is still on its way.
 func (n *Node) acceptPlan(from *contact, id string, r *reader) bool {
@@ -346,8 +348,7 @@ func (n *Node) acceptPlan(from *contact, id string, r *reader) bool {
 			what, news = " changed: ", pick(p.Meeting, "Meeting changed", "Task changed")
 		}
 		n.note(chat, n.title(from.FP)+what+p.Title)
-		n.unread[chat]++
-		n.announce(news)
+		n.stir(chat, news)
 	}
 	n.save()
 	return true
@@ -399,11 +400,18 @@ func (n *Node) acceptMark(from *contact, id string, r *reader) bool {
 			continue
 		}
 		n.note(chat, n.title(from.FP)+pick(m.Value == 1, " finished: ", " reopened: ")+p.Title)
-		n.unread[chat]++
-		n.announce(pick(m.Value == 1, "A task was finished", "A task was reopened"))
+		n.stir(chat, pick(m.Value == 1, "A task was finished", "A task was reopened"))
 	}
 	n.save()
 	return true
+}
+
+// stir counts and announces news in a chat, unless we have only been invited to it.
+func (n *Node) stir(chat, news string) {
+	if !n.invited(chat) {
+		n.unread[chat]++
+		n.announce(news)
+	}
 }
 
 // tidyPlans drops what is long over. Deleted ones are remembered for a while, so that a late copy does not bring them back.

@@ -19,7 +19,15 @@ type failure string
 
 func (f failure) Error() string { return string(f) }
 
-func fail(text string) { panic(failure(text)) }
+// fail stops with the first of these that says something.
+func fail(texts ...string) {
+	for _, t := range texts {
+		if t != "" {
+			panic(failure(t))
+		}
+	}
+	panic(failure("That did not work. Try again."))
+}
 
 var errMalformed = errors.New("malformed")
 

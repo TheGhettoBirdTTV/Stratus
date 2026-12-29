@@ -42,9 +42,10 @@ type vault interface {
 	publicKey() []byte
 	sign(digest []byte) ([]byte, error)
 	load() []byte
-	save([]byte)
+	save([]byte) error
 	putPiece(blob string, index int, data []byte) error
 	getPiece(blob string, index int) ([]byte, error)
+	finishBlob(blob string) error // makes sure all of it is really on the device
 	deleteBlob(blob string)
 	keepBlobs(names map[string]bool)
 }
@@ -62,14 +63,16 @@ type listener interface {
 
 // Node is one identity's peer: contacts, groups, reliable messages and calls, on top of the encrypted transport.
 type Node struct {
-	mu     sync.Mutex
-	after  []func()
-	told   bool // a "changed" is already waiting in after
-	vault  vault
-	events listener
-	fp     string
+	mu      sync.Mutex
+	after   []func()
+	journal journal
+	told    bool // a "changed" is already waiting in after
+	vault   vault
+	events  listener
+	fp      string
 
 	name, onion  string
+	torOnion     string // our address as Tor last told us
 	inviteSecret []byte
 	contacts     ordered[*contact]
 	requests     ordered[*contact]
@@ -128,7 +131,12 @@ func newNode(v vault, l listener, line *atomic.Pointer[Node]) *Node {
 		blocked: map[string]bool{}, unread: map[string]int{}, settings: map[string]string{}, hidden: map[string]bool{}, leftGroups: map[string]int{},
 		fetches: map[string]*fetch{}, uploads: map[string]*upload{}, dialing: map[string]bool{}, missing: map[string]int64{}, near: map[string]int{}, asks: map[int]func(int, string){}}
 	n.seen.limit, n.deleted.limit = 20000, 2000
-	n.restore()
+	n.restoreFrom(v.load())
+	if n.settings["mesh"] == "" {
+		n.newMeshKey()
+	}
+	n.journal.last, _ = json.Marshal(n.snapshot())
+	n.rotateOnce()
 	used := map[string]bool{n.face: true}
 	for _, m := range n.messages {
 		if m.File != nil {
@@ -142,27 +150,9 @@ func newNode(v vault, l listener, line *atomic.Pointer[Node]) *Node {
 	return n
 }
 
-// with runs f holding the lock, and afterwards, without it, whatever f asked to announce.
-func (n *Node) with(f func()) {
-	n.mu.Lock()
-	fine := false
-	defer func() {
-		q := n.after
-		n.after, n.told = nil, false
-		n.mu.Unlock()
-		if fine {
-			for _, g := range q {
-				g()
-			}
-		}
-	}()
-	f()
-	fine = true
-}
-
 func (n *Node) later(f func()) { n.after = append(n.after, f) }
 func (n *Node) changed() {
-	if !n.told {
+	if !n.told && n.events != nil {
 		n.told = true
 		n.later(n.events.changed)
 	}
@@ -229,8 +219,10 @@ func (n *Node) stop() {
 }
 
 func (n *Node) send(kind byte, w *writer) {
-	if n.pipe != nil {
-		n.pipe.Write(append(new(writer).i32(len(w.b)+1).u8(kind).b, w.b...))
+	if n.journal.open {
+		n.journal.out = append(n.journal.out, outgoing{kind, w.b})
+	} else {
+		n.write(kind, w.b)
 	}
 }
 
@@ -246,7 +238,13 @@ func (n *Node) record(id uint64, b []byte)    { n.send(4, new(writer).i64(int64(
 func (n *Node) sendMedia(id uint64, b []byte) { n.send(6, new(writer).i64(int64(id)).put(b)) }
 func (n *Node) closeConn(id uint64)           { n.send(5, new(writer).i64(int64(id))) }
 func (n *Node) updateAllowed() {
-	n.allow(n.contacts.keys)
+	var fps []string
+	for _, c := range n.contacts.all() {
+		if n.reachable(c) {
+			fps = append(fps, c.FP)
+		}
+	}
+	n.allow(fps)
 	n.updateMesh()
 }
 
@@ -369,9 +367,12 @@ func (n *Node) torProgress(percent int) {
 
 func (n *Node) torAddress(onion string) {
 	n.with(func() {
-		if onionName.MatchString(onion) && onion != n.onion {
-			n.onion = onion
-			n.save()
+		if onionName.MatchString(onion) {
+			n.torOnion = onion
+			if onion != n.onion {
+				n.onion = onion
+				n.save()
+			}
 		}
 		n.changed()
 	})
@@ -487,6 +488,7 @@ func (n *Node) declineRequest(fp string) {
 		return
 	}
 	n.blocked[fp] = true
+	n.journal.enforce = append(n.journal.enforce, fp)
 	for _, c := range n.conns.all() {
 		if c.guest && c.fp == fp {
 			n.closeConn(c.id)
@@ -536,18 +538,28 @@ func (n *Node) title(chat string) string {
 	return "Unknown"
 }
 
-// remove blocks and forgets a contact, or leaves a group. Its history and unsent messages go too.
-func (n *Node) remove(chat string) {
+// remove blocks and forgets a contact, or leaves a group. Its history and unsent messages go too. With freshInvite, the
+// invite they may still hold stops working as well, for everyone who has it.
+func (n *Node) remove(chat string, freshInvite ...bool) {
 	if n.call != nil && n.call.chat == chat {
 		n.endCall()
 	}
 	if g := n.groups.get(chat); g != nil {
 		n.leaveGroup(g)
 	}
+	if len(freshInvite) > 0 && freshInvite[0] {
+		n.inviteSecret = random(16)
+	}
+	n.block(chat)
+}
+
+// block does the rest of remove. It can be done again, for when it could not be stored at first.
+func (n *Node) block(chat string) {
 	c := n.contacts.get(chat)
 	if c != nil {
 		c.Direct, c.Verified = false, false
 		n.blocked[chat] = true
+		n.journal.enforce = append(n.journal.enforce, chat)
 		delete(n.settings, "mesh:"+chat)
 		n.newMeshKey() // so that they no longer recognise us nearby; everyone else learns the new one
 		for _, k := range n.conns.all() {
@@ -583,7 +595,9 @@ func (n *Node) remove(chat string) {
 		n.greet(k, c)
 	}
 	n.changed()
-	n.later(n.events.callChanged)
+	if n.events != nil {
+		n.later(n.events.callChanged)
+	}
 }
 
 func filter[T any](l []T, keep func(T) bool) []T {
@@ -610,7 +624,7 @@ func (n *Node) prune() {
 			continue
 		}
 		if k.Face != "" {
-			n.vault.deleteBlob(k.Face)
+			n.dropBlob(k.Face)
 		}
 		n.contacts.del(k.FP)
 		delete(n.settings, "mesh:"+k.FP)
@@ -645,6 +659,7 @@ func reliable(kind byte, id string, body []byte) []byte {
 }
 
 func (n *Node) post(chat, text string, file *attachment) {
+	n.mustJoin(chat)
 	gid := ""
 	if n.groups.has(chat) {
 		gid = chat
@@ -695,7 +710,7 @@ func (n *Node) addMessage(m *message) {
 
 func (n *Node) forget(m *message) {
 	if m.File != nil {
-		n.vault.deleteBlob(m.File.Blob)
+		n.dropBlob(m.File.Blob)
 	}
 	if m.From != n.fp && !m.Note {
 		n.deleted.add(m.From + m.ID)
@@ -760,7 +775,7 @@ func (n *Node) sendFile(chat, blob, kind, name, mime string, w, h, ms int, wave,
 		fail("That file cannot be sent.")
 	}
 	a.Blob, a.Got = blob, a.pieces()
-	delete(n.uploads, blob)
+	n.onSaved(func() { delete(n.uploads, blob) }) // if it cannot be sent now, it can be tried again
 	n.post(chat, caption, a)
 }
 
@@ -904,6 +919,11 @@ func (n *Node) part(from, id string, index int, data []byte) {
 			return
 		}
 		a.Got++
+		if a.done() && n.vault.finishBlob(a.Blob) != nil {
+			a.Got, a.Wanted = 0, false
+			n.save()
+			return
+		}
 		if f := n.fetches[from]; f != nil {
 			f.at = now()
 		}
@@ -949,7 +969,10 @@ func (n *Node) greet(c *conn, k *contact) {
 	} else {
 		w.put(nil)
 	}
-	n.record(c.id, reliable(tHello, "h", w.put(n.meshKey()).b))
+	if n.recognisable(k.FP) {
+		w.put(n.meshKey())
+	}
+	n.record(c.id, reliable(tHello, "h", w.b))
 	if k.Direct && !k.Accepted && len(k.Secret) == 16 {
 		n.record(c.id, reliable(tPair, "p", new(writer).raw(k.Secret).str(n.name).put(n.vault.publicKey()).str(n.onion).b))
 	}
@@ -978,7 +1001,7 @@ func (n *Node) dial(c *contact, at_once bool) {
 	if c != nil && at_once {
 		c.eager = t + 10*60*1000
 	}
-	if c == nil || !n.ready {
+	if c == nil || !n.ready || !n.reachable(c) {
 		return
 	}
 	n.dialNearby(c)
@@ -1001,6 +1024,9 @@ func (n *Node) dial(c *contact, at_once bool) {
 
 func (n *Node) up(id uint64, fp string, outgoing, guest, nearby bool) {
 	k := n.contacts.get(fp)
+	if k != nil && !n.reachable(k) {
+		k = nil
+	}
 	c := &conn{id: id, fp: fp, outgoing: outgoing, born: now(), guest: k == nil, nearby: nearby}
 	if outgoing {
 		delete(n.dialing, pick(nearby, "near:"+fp, fp))
@@ -1059,17 +1085,21 @@ func (n *Node) received(id uint64, data []byte) {
 			n.with(func() { n.closeConn(id) })
 		}
 	}()
-	n.with(func() {
+	intro := len(data) > 0 && (data[0] == tPair || data[0] == tHello)
+	err := n.with(func() {
 		c := n.conns.get(connKey(id))
 		if c == nil {
 			return
 		}
-		if len(data) > 0 && (data[0] == tPair || data[0] == tHello) {
+		if intro {
 			n.introduce(c, data)
 		} else if !c.guest {
 			n.handle(c.fp, data)
 		}
 	})
+	if err != nil && intro { // it is only said once per connection, so start a new one, but not at once
+		time.AfterFunc(30*time.Second, func() { n.with(func() { n.closeConn(id) }) })
+	}
 }
 
 // introduce handles hello and requests: the only records a guest can send.
@@ -1082,7 +1112,7 @@ func (n *Node) introduce(c *conn, data []byte) {
 	if kind == tHello {
 		first := !c.hello
 		c.hello = true
-		if k == nil {
+		if k == nil || !n.reachable(k) {
 			return
 		}
 		if yes := r.flag(); k.Direct && k.Accepted != yes {
@@ -1125,7 +1155,7 @@ func (n *Node) introduce(c *conn, data []byte) {
 	}
 	n.requests.set(c.fp, q)
 	n.save()
-	n.later(n.events.request)
+	n.announceNews(n.events.request)
 }
 
 func (n *Node) reply(fp string, record []byte) {
@@ -1186,6 +1216,7 @@ func (n *Node) handle(from string, data []byte) {
 		if !fine || !n.seen.add(from+id) {
 			break
 		}
+		n.journal.fresh = append(n.journal.fresh, from+id)
 		m := &message{ID: id, Chat: gid, From: from, Text: clip(text, maxChars), Time: t, File: file}
 		if gid == "" {
 			m.Chat = from
@@ -1193,12 +1224,15 @@ func (n *Node) handle(from string, data []byte) {
 		if file != nil {
 			file.Blob = hex.EncodeToString(random(16))
 			// Photos and voice messages arrive by themselves; anything bigger or stranger waits for a tap.
-			file.Wanted = file.Kind == "image" && file.Size <= autoImage || file.Kind == "voice" && file.Size <= autoVoice
+			// So does anything from someone we do not know ourselves, or from a group we have not joined.
+			file.Wanted = sender.Direct && !n.invited(gid) && (file.Kind == "image" && file.Size <= autoImage || file.Kind == "voice" && file.Size <= autoVoice)
 		}
 		n.addMessage(m)
-		n.unread[m.Chat]++
 		n.save()
-		n.later(n.events.message)
+		if !n.invited(gid) {
+			n.unread[m.Chat]++
+			n.announceNews(n.events.message)
+		}
 	case tGroup:
 		_, left := n.leftGroups[id]
 		ack = left || n.acceptGroup(sender, id, r)
@@ -1231,7 +1265,7 @@ func (n *Node) handle(from string, data []byte) {
 		n.acceptFace(sender, r.b)
 	case tCallInvite:
 		gid := r.str(64)
-		if !n.permitted(sender, gid) {
+		if !n.permitted(sender, gid) || n.invited(gid) {
 			break
 		}
 		if n.call == nil && n.line.CompareAndSwap(nil, n) {
@@ -1304,7 +1338,7 @@ func (n *Node) setFace(jpeg []byte) {
 		n.face, n.faceHash = blob, h[:]
 	}
 	if old != "" {
-		n.vault.deleteBlob(old)
+		n.dropBlob(old)
 	}
 	n.save()
 	for _, c := range n.conns.all() {
@@ -1322,7 +1356,7 @@ func (n *Node) faceNews(k *contact, hash []byte) {
 	k.FaceHash = hash
 	if len(hash) == 0 {
 		if k.Face != "" {
-			n.vault.deleteBlob(k.Face)
+			n.dropBlob(k.Face)
 		}
 		k.Face = ""
 	} else {
@@ -1340,7 +1374,7 @@ func (n *Node) acceptFace(k *contact, b []byte) {
 		return
 	}
 	if k.Face != "" {
-		n.vault.deleteBlob(k.Face)
+		n.dropBlob(k.Face)
 	}
 	k.Face = blob
 	n.save()
@@ -1417,6 +1451,7 @@ func (n *Node) startCall(chat string) {
 	if n.call != nil || len(n.peers(chat)) == 0 {
 		return
 	}
+	n.mustJoin(chat)
 	n.canCall(chat)
 	if !n.line.CompareAndSwap(nil, n) {
 		fail("Finish your other call first.")
@@ -1550,6 +1585,10 @@ func (n *Node) tick() {
 			}
 		}
 	}
+	if n.journal.problem != "" && t > n.journal.retryAt {
+		n.journal.retryAt = t + retryMs
+		n.saveAgain()
+	}
 	n.pump()
 }
 
@@ -1581,19 +1620,19 @@ func keysOf(m map[string]bool) []string {
 	return r
 }
 
-func (n *Node) save() {
-	if n.stopped {
-		return // late events must not bring back an erased identity's files
-	}
-	b, err := json.Marshal(stored{1, n.name, n.onion, n.inviteSecret, n.contacts.all(), n.requests.all(), n.groups.all(), keysOf(n.blocked), keysOf(n.hidden),
-		n.unread, n.leftGroups, n.settings, n.deleted.keys, n.face, n.faceHash, n.messages, n.plans.all(), n.pending})
-	if err == nil {
-		n.vault.save(b)
-	}
+func (n *Node) snapshot() stored {
+	return stored{1, n.name, n.onion, n.inviteSecret, n.contacts.all(), n.requests.all(), n.groups.all(), keysOf(n.blocked), keysOf(n.hidden),
+		n.unread, n.leftGroups, n.settings, n.deleted.keys, n.face, n.faceHash, n.messages, n.plans.all(), n.pending}
 }
 
-func (n *Node) restore() {
-	b := n.vault.load()
+// forgetAll empties everything that is stored, before it is read again.
+func (n *Node) forgetAll() {
+	n.contacts, n.requests, n.groups, n.plans = ordered[*contact]{}, ordered[*contact]{}, ordered[*group]{}, ordered[*plan]{}
+	n.blocked, n.hidden, n.unread, n.leftGroups, n.settings = map[string]bool{}, map[string]bool{}, map[string]int{}, map[string]int{}, map[string]string{}
+	n.deleted = bounded{limit: n.deleted.limit}
+}
+
+func (n *Node) restoreFrom(b []byte) {
 	if b == nil {
 		return
 	}

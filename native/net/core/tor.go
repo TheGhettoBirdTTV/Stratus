@@ -88,6 +88,9 @@ func (t *tor) add(p torPaths, n *Node) {
 	n.torProgress(percent)
 }
 
+// erase deletes the files Tor keeps for one identity: its onion address and the key to it. They are Tor's own, not encrypted.
+func (t *tor) erase(id string) error { return os.RemoveAll(t.pathsFor(id).service) }
+
 func (t *tor) remove(p torPaths) {
 	t.mu.Lock()
 	t.services = filter(t.services, func(s *service) bool { return s.service != p.service })
