@@ -22,12 +22,16 @@ type App struct {
 	Tor       string // the tor program; or RunTor, where there cannot be one
 	RunTor    func(settings string) (io.ReadCloser, func(), error)
 	TorConfig string // tests only
+	Version   string // of this app, to know what is newer; empty where updates come from elsewhere
+	Update    string // the file of a release that is for this device; empty if it cannot install one by itself
 	Device    string // "desktop" or "ios", for wording
 	Ahead     bool   // reminders are handed over in advance, because we may not be running when they are due
 	Emit      func(message []byte)
 
 	api     *api
 	ai      *assistant
+	updates *updates
+	told    string // the update that was last announced; u.mu held
 	sound   *phoneAudio
 	loud    bool
 	mu      sync.Mutex
@@ -59,7 +63,8 @@ func (a *App) Start() error {
 		}
 		a.emit("play", obj{"a": base64.StdEncoding.EncodeToString(b), "who": loudest})
 	}}
-	a.api = &api{p: p, phone: a, audio: a.sound, device: a.Device, jobs: map[string]*job{}}
+	a.updates = &updates{app: a, kind: a.Update}
+	a.api = &api{p: p, phone: a, updates: a.updates, audio: a.sound, device: a.Device, jobs: map[string]*job{}}
 	if err := p.start(); err != nil {
 		return err
 	}
@@ -76,6 +81,7 @@ func (a *App) Start() error {
 				return
 			case <-time.After(5 * time.Second):
 				a.remind()
+				a.updates.due()
 			}
 		}
 	}()

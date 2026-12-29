@@ -31,10 +31,25 @@ For **Android, iPhone, Mac, Windows and Linux**, and all of them talk to each ot
 |---|---|
 | **Android** 8 or newer | Open the file and tap **Install**. The first time, Android asks you to allow installing from your browser |
 | **Windows** 10 or 11 | Open the file. Strata installs and starts by itself. Windows warns about it first, see below |
-| **Mac**, Apple or Intel chip | Open the file and drag Strata to Applications. macOS stops it the first time, see below. After an update, the Keychain asks once whether Strata may use its own key: that is expected, because the builds have no Apple certificate |
+| **Mac**, Apple or Intel chip | Open the file and drag Strata to Applications. macOS stops it the first time, see below. After an update the Keychain asks once about Strata's key: that is expected, because the builds have no Apple certificate |
 | **Linux**: Ubuntu 22.04, Debian 12, Mint 21 or newer | Open the `.deb` and choose **Install**. If nothing offers to, run `sudo apt install ./Strata-linux.deb` in the folder it is in |
 | **Other Linux** | Use the AppImage: [AppImage](https://github.com/TheGhettoBirdTTV/Stratus/releases/latest/download/Strata-linux.AppImage), [ARM .deb](https://github.com/TheGhettoBirdTTV/Stratus/releases/latest/download/Strata-linux-arm64.deb), [ARM AppImage](https://github.com/TheGhettoBirdTTV/Stratus/releases/latest/download/Strata-linux-arm64.AppImage). Allow it to run (**Properties, Executable as program**, or `chmod +x`) and open it. It adds itself to the menu. On Ubuntu 24.04 and newer take the `.deb` instead, because there an AppImage has to run without the browser engine's extra protection |
 | **iPhone**, iOS 17 or newer | Not directly installable yet. See [below](#iphone) |
+
+### Updates
+
+From 0.11 on, Strata keeps itself up to date. It looks for a new version when it starts and every few hours, through Tor. **Settings, Updates** shows what it found and has a button to check now.
+
+| Device | What happens |
+|---|---|
+| **Windows** and **Mac** | Strata fetches the new version by itself and installs it when you quit, or at once if you choose **Restart**. On a Mac, the Keychain then asks once whether Strata may use its own key |
+| **Linux** | The same with the AppImage. The `.deb` needs your password, so it waits for you to choose **Restart** |
+| **Android** | Fetched by itself on Wi-Fi; over mobile data you choose **Download**. Android asks before it installs. On Android 12 or newer, once you have allowed Strata to install apps, it can update without asking |
+| **iPhone** | Apple does not let an app install anything, so Strata only tells you. [AltStore and SideStore](#iphone) can offer the update |
+
+**Coming from 0.10 or older?** Those versions cannot update themselves, so install 0.11 by hand once, over the old one. Your chats stay.
+
+An update is only accepted if its list of files is signed with the key that has always signed the Android app. That key is not on GitHub, so someone who took over this page could not push anything to people who already have Strata.
 
 ### The warnings from Windows and macOS
 
@@ -51,6 +66,7 @@ If anything does not match, delete the file. If it does and you still want Strat
 Apple only allows apps that are signed with an Apple account, so there is no one-tap download yet. [Download Strata-ios-unsigned.ipa](https://github.com/TheGhettoBirdTTV/Stratus/releases/latest/download/Strata-ios-unsigned.ipa), which has to be signed before an iPhone accepts it:
 
 - **To try it yourself:** open the project in Xcode with your own Apple ID (steps under [Building](#building)), or use a sideloading tool you trust. With a free Apple ID, Apple makes you repeat this every 7 days.
+- **With AltStore or SideStore:** add the source `https://github.com/TheGhettoBirdTTV/Stratus/releases/latest/download/altstore.json`. It then offers each new version. This has not been tried on a real iPhone yet.
 - **To give it to others:** an Apple Developer Program membership allows TestFlight or the App Store.
 
 ## What it does
@@ -186,11 +202,16 @@ Then choose your team under Signing & Capabilities, change the bundle identifier
 - `./test.sh` runs the cores over a private Tor network. `test/ui.sh DIR` drives the real screens; with `GO=0,2` in front, two of the four people use the Go core and two the Android one, so every message format is checked between them. Bluetooth is played by `test/air.py`, which decides who is in range of whom.
 - `test/SaveTest.java` and `native/net/core/commit_test.go` check what happens when a device cannot store something, and who learns what about whom.
 - `cd wallet && npm install && node build.mjs && node test.mjs` pays with every coin on simulated chains that apply the real networks' rules. No test moves real money.
+- `native/net/transport/update_test.go` plays a GitHub that sends wrong, changed, older, incomplete and redirected updates. `desktop/test-update.mjs` replaces a real installed copy. After a release, the **Update check** workflow lets old copies on Mac, Windows and Linux find and install it over the real Tor network.
 - GitHub builds each version on its own system. It installs the finished desktop app and tries to misuse it (`desktop/test-hardened.mjs`). Then it runs two copies against each other, and the iPhone app in the Simulator against a desktop, over the real Tor network. The finished app refuses the tools that tests use, so those runs use a copy built without that refusal (`ci/testable.sh`).
 
 ### Publishing
 
 A release is only published if all tests pass and `ci/verify-apk.sh` agrees that the Android app is signed by the approved key and was built from the same source. The owner approves a key by setting the repository variable `APK_SIGNER_SHA256`; without it, nothing is published.
+
+Then the owner runs `ci/sign-update.sh VERSION` on the computer that has the signing key. It checks every published file against the record of the build that made it, signs the list and uploads it as `update.txt`. **Only then do people's apps learn about the release.** What they are told about it is in `docs/WHATSNEW.txt`.
+
+Whoever has the signing key can send an update to everyone, and without it nobody can. Keep it off GitHub, and keep a copy somewhere safe.
 
 ## Licence
 

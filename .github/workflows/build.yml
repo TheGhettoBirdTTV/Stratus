@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish on the Releases page, such as 0.10.0. Leave empty to only build and test.
+        description: Version to publish on the Releases page, such as 0.11.0. Leave empty to only build and test.
         default: ''
 concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
 permissions:
@@ -86,6 +86,9 @@ jobs:
             for f in "$APP" "$A"/Contents/Resources/bin/{strata-core,strata-ble,tor/tor,speech/sherpa-onnx.node}; do lipo "$f" -verify_arch arm64 x86_64; done
           fi
           node test-hardened.mjs "$APP"
+        timeout-minutes: 10
+      - name: Put it in place of an older copy, the way an update does
+        run: cd desktop && node test-update.mjs dist
         timeout-minutes: 10
       - name: Run two copies against each other over the real Tor network, and try the lock
         run: |
@@ -168,6 +171,9 @@ jobs:
           export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
           xvfb-run -a ../ci/keyring.sh node test-hardened.mjs "dist/${{ matrix.file }}.AppImage"
           desktop-file-validate "$HOME/.local/share/applications/strata.desktop" && grep -q "${{ matrix.file }}.AppImage" "$HOME/.local/share/applications/strata.desktop"
+      - name: Put it in place of an older copy, the way an update does
+        run: cd desktop && node test-update.mjs dist && sudo apt-get remove -yq strata
+        timeout-minutes: 10
       - name: Install it on the oldest systems we name
         if: matrix.arch == 'x64'
         run: |
@@ -227,9 +233,9 @@ jobs:
       - name: Collect the files
         run: |
           mkdir files && find got -type f \( -name 'Strata-*.dmg' -o -name 'Strata-*.exe' -o -name 'Strata-*.ipa' -o -name 'Strata-*.deb' -o -name 'Strata-*.AppImage' \) -exec mv {} files/ \;
-          cp android/Strata-android.apk files/ && cd files
-          for f in Strata-android.apk Strata-mac.dmg Strata-windows-setup.exe Strata-ios-unsigned.ipa Strata-linux.deb Strata-linux.AppImage Strata-linux-arm64.deb Strata-linux-arm64.AppImage; do test -s "$f"; done
-          test $(ls | wc -l) = 8 && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+          cp android/Strata-android.apk files/ && ci/altstore.py files/Strata-ios-unsigned.ipa > files/altstore.json && cd files
+          for f in Strata-android.apk Strata-mac.dmg Strata-windows-setup.exe Strata-ios-unsigned.ipa Strata-linux.deb Strata-linux.AppImage Strata-linux-arm64.deb Strata-linux-arm64.AppImage altstore.json; do test -s "$f"; done
+          test $(ls | wc -l) = 9 && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Record publicly which source and which run these files came from
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be  # v2
         with: { subject-path: 'files/*' }

@@ -36,9 +36,9 @@ import (
 var app *core.App
 
 //export StrataStart
-func StrataStart(dir, master *C.char, emit C.strata_emit) *C.char {
+func StrataStart(dir, master, version *C.char, emit C.strata_emit) *C.char {
 	key, _ := hex.DecodeString(C.GoString(master))
-	app = &core.App{Dir: C.GoString(dir), Master: key, RunTor: runTor, Device: "ios", Ahead: true, Emit: func(b []byte) {
+	app = &core.App{Dir: C.GoString(dir), Master: key, RunTor: runTor, Device: "ios", Version: C.GoString(version), Ahead: true, Emit: func(b []byte) {
 		p := C.CBytes(b)
 		C.strata_call(emit, (*C.char)(p), C.int(len(b)))
 		C.free(p)

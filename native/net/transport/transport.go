@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	_ "unsafe" // for go:linkname
 )
@@ -46,8 +47,8 @@ func init() {
 }
 
 const (
-	cmdInit, cmdAllow, cmdDial, cmdSend, cmdClose, cmdMedia, cmdSigned, cmdRenew, cmdReload, cmdHTTP, cmdMesh, cmdRadio, cmdNear, cmdOnline = 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16
-	evReady, evSign, evUp, evDown, evRecord, evMedia, evDialFail, evError, evHTTP, evRadio, evNear, evQuiet                                 = 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13
+	cmdInit, cmdAllow, cmdDial, cmdSend, cmdClose, cmdMedia, cmdSigned, cmdRenew, cmdReload, cmdHTTP, cmdMesh, cmdRadio, cmdNear, cmdOnline, cmdUpdate = 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17
+	evReady, evSign, evUp, evDown, evRecord, evMedia, evDialFail, evError, evHTTP, evRadio, evNear, evQuiet, evUpdate                                  = 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14
 
 	// A guest is someone we have not added, who may only ask to be. See conn.guest.
 	maxGuests      = 8
@@ -78,6 +79,7 @@ type app struct {
 	http                   *http.Client
 	httpOnce               sync.Once
 	circuits               string // see dialSocks
+	updating               atomic.Bool
 
 	out      io.Writer
 	over     bool // outMu held
@@ -537,6 +539,14 @@ func (a *app) command(kind byte, p *parser) {
 			status, reply := a.fetch(method, url, body)
 			a.emit(evHTTP, new(msg).u32(id).u32(uint32(status)).put(reply))
 		}()
+	case cmdUpdate: // where to put it, which file, our own version, and whether to download it
+		dir, file, have, fetch := p.str(), p.str(), p.str(), p.u8() == 1
+		if !p.bad && a.updating.CompareAndSwap(false, true) {
+			go func() {
+				defer a.updating.Store(false)
+				a.newUpdater().run(dir, file, have, fetch)
+			}()
+		}
 	case cmdOnline:
 		go a.online(p.u8() == 1)
 	case cmdMesh: // on or off, our own beacon keys, and everyone we want to recognise

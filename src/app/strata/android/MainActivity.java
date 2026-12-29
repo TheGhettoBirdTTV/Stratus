@@ -181,6 +181,14 @@ public final class MainActivity extends Activity implements Api.Platform {
         }
     }
 
+    /** From anywhere. */
+    static void tell(final String text) {
+        final MainActivity m = NodeService.screen;
+        if (m != null) m.main.post(new Runnable() { public void run() { m.say(text); } });
+    }
+
+    public void install(String path) { Installer.install(this, path, false); }
+
     private void say(String text) { if (loaded) web.evaluateJavascript("app.say(" + Api.string(text) + ")", null); }
     private boolean allowed(String permission) { return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED; }
 
@@ -251,6 +259,7 @@ public final class MainActivity extends Activity implements Api.Platform {
 
     @Override protected void onPause() {
         NodeService.visible = null;
+        NodeService.left = android.os.SystemClock.elapsedRealtime();
         super.onPause();
     }
 

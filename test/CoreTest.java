@@ -23,6 +23,8 @@ public class CoreTest {
     static String netExe, torExe, torConf;
 
     static final class Peer implements Node.Listener, Node.Storage, app.strata.core.Identity {
+        public void update(int what, String version, int percent, String notes, String path) { }
+        public void updateLost() { }
         final KeyPair kp; final File dir; Node node; Tor tor; byte[] blob;
         final List<String> got = new CopyOnWriteArrayList<>();
         final List<String> asked = new CopyOnWriteArrayList<>();

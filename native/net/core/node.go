@@ -58,6 +58,8 @@ type listener interface {
 	callChanged()
 	plan(news string)
 	audio(from *Node, peer string, seq int, frame []byte)
+	update(state int, version string, percent int, notes, path string)
+	lost()
 	radio(from *Node, link int, data []byte) // for the radio to send; nothing means end this link
 	radioReset(from *Node)                   // the mesh has started afresh and knows no links
 }
@@ -304,6 +306,9 @@ func (n *Node) listen(in *io.PipeReader, own *io.PipeWriter) {
 			n.events.radio(n, id, b)
 		case 13:
 			n.setQuiet(r.u8() == 1)
+		case 14:
+			state, version, percent, notes, path := int(r.u8()), r.str(20), r.i32(), r.str(1<<16), r.str(1<<12)
+			n.events.update(state, version, percent, notes, path)
 		case 12:
 			fp, hops := hex.EncodeToString(r.get(32)), int(r.u8())
 			n.sawNearby(fp, hops)
@@ -320,6 +325,7 @@ func (n *Node) listen(in *io.PipeReader, own *io.PipeWriter) {
 }
 
 func (n *Node) exited() {
+	n.events.lost()
 	n.with(func() {
 		n.conns, n.dialing, n.near, n.ready = ordered[*conn]{}, map[string]bool{}, map[string]int{}, false
 		for _, f := range n.asks {

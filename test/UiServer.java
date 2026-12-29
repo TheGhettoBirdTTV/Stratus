@@ -77,6 +77,7 @@ public class UiServer {
         public void radioSend(int l, byte[] b) { air.add("send " + l + " " + Crypto.hex(b)); }
         public void radioClose(int l) { air.add("close " + l); }
         public void askBluetooth() { log.add("askBluetooth"); }
+        public void install(String path) { log.add("install " + path); }
         public void askMic() { log.add("mic"); }
         public void save(String b, String n, String t) { log.add("save " + n + " " + t); }
         public byte[] tune(String n) throws IOException { return Files.readAllBytes(Paths.get("assets/ui/" + n + ".wav")); }
@@ -121,6 +122,14 @@ public class UiServer {
                 else if (f[0].equals("data")) p.profiles.radioData(Integer.parseInt(f[1]), Crypto.unhex(f[2]));
                 else if (f[0].equals("down")) p.profiles.radioDown(Integer.parseInt(f[1]));
                 else p.profiles.radioState(f[1]);
+            }
+            else if (m.equals("#update")) {  // what the transport would say: state, version, percent, notes, path
+                if (p.profiles.updates() == null) p.profiles.keepUpdated("0.10.0", "Strata-android.apk", new File("/nowhere"), new Updates.Listener() {
+                    public boolean plenty() { return true; }
+                    public void found(String v, String at) { p.log.add("found " + v + " " + at); }
+                });
+                String[] f = b.split("\\|", -1); r = "";
+                p.profiles.updates().said(Integer.parseInt(f[0]), f[1], Integer.parseInt(f[2]), f[3], f[4]);
             }
             else if (m.equals("#online")) { p.profiles.setOnline(b.equals("1")); r = ""; }
             else if (m.equals("#picture")) r = "";

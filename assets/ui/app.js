@@ -191,7 +191,7 @@
     return {
       el: el, update: function () {
         onAir(air);
-        var due = P.today(), s = JSON.stringify([state.pic, state.chats, state.requests, state.ready, state.tor, state.internet, state.bluetooth, state.identities, new Date().toDateString(), due]);
+        var due = P.today(), s = JSON.stringify([state.pic, state.chats, state.requests, state.ready, state.tor, state.internet, state.bluetooth, state.identities, new Date().toDateString(), due, state.update && state.update.state]);
         if (s === sig) return;
         sig = s;
         fill(me, stone(state.fp, false, state.pic), others() ? h("span", { cls: "nudge", "aria-label": "Something new for another identity" }) : null);
@@ -200,6 +200,7 @@
         var rows = [];
         if (!state.internet) rows.push(offline());
         else if (!state.ready) rows.push(h("div", { cls: "linkup" }, h("div", { cls: "small dim" }, "Connecting. The first time can take a minute."), meter(state.tor)));
+        if (newer()) rows.push(h("div", { cls: "offline" }, h("div", { cls: "grow" }, h("b", {}, "Strata " + state.update.version), h("div", { cls: "small" }, state.update.state === "ready" ? "Ready to install" : "There is a new version")), updateButton("slim")));
         state.requests.forEach(function (r) {
           rows.push(h("div", { cls: "ask" }, h("div", { cls: "who" }, face(r.fp), h("div", {}, h("div", { cls: "name" }, r.name), h("div", { cls: "small dim" }, "Has your invite and wants to connect"))),
             h("div", { cls: "row" }, btn("Decline", function () { api("decline", r.fp); load(); }), btn("Accept", function () { api("accept", r.fp); load(); }, "main"))));
@@ -858,6 +859,33 @@
     return h("div", { cls: "block" }, h("h2", {}, "AI assistant"), h("button", { cls: "item", on: function () { push(assistant()); } }, h("div", { cls: "grow" }, state.ai ? "On" : "Off", h("div", { cls: "small dim" }, "Claude or ChatGPT, in chats you choose")), icon("next")));
   }
 
+  // ---- new versions of Strata ----
+
+  function newer() { return state.update && (state.update.state === "ready" || state.update.state === "new"); }
+  function updateButton(cls) {
+    var u = state.update;
+    if (!u.self) return btn("Show me", function () { getByHand(); }, cls);
+    if (u.state === "new") return btn("Download", function () { api("update", "get"); load(); }, cls);
+    return btn(on("desktop") ? "Restart" : "Install", function () { attempt(function () { api("update", "install"); toast(on("desktop") ? "Installing. Strata opens again by itself." : "Installing"); }); }, cls);
+  }
+  /** An iPhone lets no app replace itself. */
+  function getByHand() {
+    sheet(h("h2", {}, "Strata " + state.update.version), h("p", { cls: "dim changes" }, state.update.notes), h("p", { cls: "dim small" }, "Apple does not let Strata install this by itself. Get the new file from the download page and install it the way you did the first time. Your chats stay. If AltStore or SideStore put Strata here, update it there."),
+      btn("Open the download page", function () { attempt(function () { api("update", "install"); closeSheet(); }); }, "main wide"), btn("Later", closeSheet, "wide"));
+  }
+  function updateBlock() {
+    var u = state.update;
+    if (!u) return null;
+    var busy = u.state === "asking" || u.state === "loading";
+    return h("div", { cls: "block" }, h("h2", {}, "Updates"), h("div", { cls: "item" }, h("div", { cls: "grow" },
+        u.state === "asking" ? "Looking for a new version" : u.state === "loading" ? "Getting Strata " + u.version + ": " + u.percent + "%" : u.state === "ready" ? "Strata " + u.version + " is ready" : u.state === "new" ? "Strata " + u.version + " is out" : u.state === "failed" ? "Could not check for a new version. Strata tries again by itself." : u.state === "none" ? "You have the newest version" : "Strata looks for a new version once it is connected",
+        h("div", { cls: "small dim" }, "This is " + u.now + (u.checked ? ". Last checked " + new Date(u.checked).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "")))),
+      u.state === "loading" ? meter(u.percent) : null,
+      newer() && u.notes ? h("p", { cls: "dim small changes" }, u.notes) : null,
+      newer() ? updateButton("main wide") : busy ? null : btn("Check for updates", function () { api("update", "look"); load(); }, "wide"),
+      h("p", { cls: "dim small" }, "Strata checks every few hours, through Tor, and only accepts a version signed by its maker. " + (u.self ? on("desktop") ? "It gets new ones by itself and installs them when you quit Strata, or at once if you restart it here." : "On Wi-Fi it gets new ones by itself. Your phone may ask before it installs them." : "")));
+  }
+
   function settings() {
     var el = screen(), body = h("div", { cls: "scroll pad" }), sig = "";
     add(el, [top(""), body]);
@@ -868,7 +896,7 @@
     }
     return {
       el: el, update: function () {
-        var s = JSON.stringify([state.pic, state.name, state.look, state.icon, state.ready, state.tor, state.identities.length, state.internet, state.bluetooth, state.tone, state.ring, state.ai, on("desktop") ? api("lock") : 0]);
+        var s = JSON.stringify([state.pic, state.name, state.look, state.icon, state.ready, state.tor, state.identities.length, state.internet, state.bluetooth, state.tone, state.ring, state.ai, state.update, on("desktop") ? api("lock") : 0]);
         again = function () { sig = ""; load(); };
         if (s === sig) return;
         sig = s;
@@ -882,6 +910,7 @@
           h("div", { cls: "block" }, h("h2", {}, "Sounds"), h("button", { cls: "item", on: function () { push(sounds()); } }, h("div", { cls: "grow" }, "Messages: " + tuneName("tone"), h("div", { cls: "small dim" }, "Calls: " + tuneName("ring"))), icon("next"))),
           lockBlock(),
           assistantBlock(),
+          updateBlock(),
           h("div", { cls: "block" }, h("h2", {}, "Your safety code"), h("p", { cls: "dim small" }, "Read this to a friend in person, or on a call where they know your voice, so they can check it is really you."), digits(state.fp)),
           h("div", { cls: "block" }, h("h2", {}, "Your invite"), h("p", { cls: "dim small" }, "If your invite reached the wrong people, make a new one. The old one stops working and your contacts stay."),
             btn("Make a new invite", function () { newInvite(); }, "wide")),

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.strata" android:versionCode="14" android:versionName="0.10.0">
+    package="app.strata" android:versionCode="15" android:versionName="0.11.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- For new versions of Strata itself, and nothing else. See Installer. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Bluetooth. Until Android 11 it is guarded by the location permission. The priority here stands for
          usesPermissionFlags="neverForLocation", which this old aapt does not know; see manifest.py. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -65,8 +68,9 @@
         <provider android:name=".android.ShareProvider" android:authorities="app.strata.share" android:exported="false"
             android:grantUriPermissions="true" />
         <receiver android:name=".android.BootReceiver" android:exported="false">
-            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
+        <receiver android:name=".android.Installer" android:exported="false" />
         <!-- initOrder stands for foregroundServiceType="location|connectedDevice|microphone"; see manifest.py. -->
         <service android:name=".android.NodeService" android:exported="false" android:initOrder="152" />
     </application>

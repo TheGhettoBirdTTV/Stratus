@@ -20,10 +20,12 @@ import app.strata.core.Tor;
 import java.io.File;
 
 /** Keeps this phone reachable. With no server, a peer can only reach us while this is running. */
-public final class NodeService extends Service implements Profiles.Listener, Profiles.Home, Radio.Owner {
+public final class NodeService extends Service implements Profiles.Listener, Profiles.Home, Radio.Owner, app.strata.core.Updates.Listener {
     static NodeService instance;
     /** The screen, if it exists, and the same again while it is in front. */
     static MainActivity screen, visible;
+    /** When it was last in front. */
+    static long left = -3600000;
 
     Profiles profiles;
     CallAudio audio;
@@ -46,6 +48,7 @@ public final class NodeService extends Service implements Profiles.Listener, Pro
         channel("ringing", "Calls", 4, "none");  // the ringtone is played by ring()
         channel("messages", "Messages", 3);
         channel("plans", "Tasks and meetings", 4);
+        channel("updates", "New versions of Strata", 2);
         forgetChannel("calls");
         startForeground(1, notification("service", "Strata", "Connecting", false));
         try {
@@ -56,6 +59,8 @@ public final class NodeService extends Service implements Profiles.Listener, Pro
             audio = new CallAudio(this, p);
             radio = new Radio(this, this);
             p.bluetooth();
+            p.keepUpdated(getPackageManager().getPackageInfo(getPackageName(), 0).versionName, "Strata-android.apk", new File(getFilesDir(), "update"), this);
+            main.postDelayed(updates, 60000);
             PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
             wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "strata:call");
             near = power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "strata:ear");  // screen off against your ear
@@ -97,6 +102,34 @@ public final class NodeService extends Service implements Profiles.Listener, Pro
     public String loadErasing() throws java.io.IOException { return Keys.loadList(new File(getFilesDir(), "erasing.txt")); }
     public void saveErasing(String s) throws java.io.IOException { Keys.saveList(new File(getFilesDir(), "erasing.txt"), s); }
     public java.util.List<String> found() { return Keys.found(getFilesDir()); }
+
+    // ---- new versions of Strata ----
+
+    private final Runnable updates = new Runnable() { public void run() {
+        profiles.updates().due();
+        installQuietly();
+        main.postDelayed(this, 5 * 60000);
+    } };
+
+    /** Wi-Fi and the like. Over mobile data Strata says that there is a new version, and fetches it when asked to. */
+    public boolean plenty() { return !((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).isActiveNetworkMetered(); }
+
+    public void found(String version, final String path) {
+        main.post(new Runnable() { public void run() { if (path == null || !Installer.silent(NodeService.this)) updateNews(); else installQuietly(); } });
+    }
+
+    /** Where Android asks nothing, it is done while nobody is using Strata. The new version starts by itself (see BootReceiver). */
+    private void installQuietly() {
+        // Not right after someone left: they may only be choosing a photo to send.
+        if (visible != null || SystemClock.elapsedRealtime() - left < 10 * 60000 || quietly || !Installer.silent(this)) return;
+        String path;
+        try { path = profiles.updates().ready(); } catch (IllegalStateException e) { return; }  // nothing there, or on a call
+        quietly = true;  // once: if it does not work this way, there is a notification
+        Installer.install(this, path, true);
+    }
+    private boolean quietly;
+
+    void updateNews() { if (visible == null) manager().notify(5, notification("updates", "There is a new version of Strata", "Open Strata to install it", false)); }
 
     // ---- moving between Wi-Fi and mobile data ----
 
@@ -179,7 +212,7 @@ public final class NodeService extends Service implements Profiles.Listener, Pro
         } });
     }
 
-    void clearNews() { manager().cancel(3); manager().cancel(4); for (int i = 0; i < 5; i++) manager().cancel(10 + i); }
+    void clearNews() { manager().cancel(3); manager().cancel(4); manager().cancel(5); for (int i = 0; i < 5; i++) manager().cancel(10 + i); }
 
     public void callChanged() {
         main.post(new Runnable() { public void run() { refresh(); if (screen != null) screen.refresh(); } });

@@ -86,6 +86,16 @@ be saved, it may be gone, and the warning says so.
 - **To remove it:** `sudo apt remove strata`, or delete the AppImage and `~/.local/share/applications/strata.desktop`. Your data stays in `~/.config/Strata`
   until you delete that too.
 
+## Updates
+
+- Strata looks for a new version when it starts and every few hours. **Settings, Updates** shows what it found, and **Check for updates** looks now.
+- **Mac and Windows:** the new version is fetched by itself and installed when you quit Strata. **Restart** installs it at once. If Strata is locked with a password,
+  you give the password after the restart. Never during a call.
+- **Linux:** the same with the AppImage. The `.deb` is installed when you choose **Restart** and give your computer's password.
+- **Android:** fetched by itself on Wi-Fi. Tap **Install**, and the first time allow Strata to install apps. On Android 12 or newer it can then update on its own while you are not using it.
+- **iPhone:** Strata tells you, and opens the download page. Apple does not let it do more.
+- If Strata cannot check, it tries again by itself. Nothing is installed that it could not verify.
+
 ## Several identities
 - Tap your stone, then **Add an identity**: up to five, each with its own key, address, invite, contacts, chats, files and look.
   Switch the same way. All of them stay reachable; a dot shows when another one has something new.
@@ -198,6 +208,9 @@ messages there until you leave it or, as an admin, remove them. Someone who stil
   device that cannot connect again.
 - **Screens:** drawn in a web view that is refused all network access and only runs files inside the app. Message text is never
   treated as code. Over the lock screen the app hands out the current call and nothing else.
+- **Updates:** the list of a release's files is signed (RSA-3072, PSS, SHA-256) with the key that has always signed the Android app, and every Strata has its public half built in. A file is only used if its size
+  and SHA-256 are on that list, and only a higher version is accepted. The check goes through Tor on circuits of its own. GitHub sees that someone asks for Strata, not who. Someone who controls GitHub or the way there
+  can keep an update from you, but not give you a false one.
 - **Attachments:** travel inside the same encrypted connection, only to the people in that chat, and are stored in separately sealed
   32 KB pieces. Photos are identified by content, not by what the sender claims, and names are cleaned of tricks.
 - **On the phone:** messages, contacts and attachments have one AES-256-GCM layer under a Keystore-wrapped key. Tor's own files, the Tor address keys among them, and the list of

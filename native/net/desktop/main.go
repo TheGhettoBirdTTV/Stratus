@@ -22,7 +22,7 @@ func main() {
 	}
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	line, err := in.ReadBytes('\n')
-	var s struct{ Dir, Master, Tor, TorConfig string }
+	var s struct{ Dir, Master, Tor, TorConfig, Version, Update string }
 	if err != nil || json.Unmarshal(line, &s) != nil {
 		os.Exit(1)
 	}
@@ -31,7 +31,7 @@ func main() {
 		os.Exit(1)
 	}
 	var mu sync.Mutex
-	a := &core.App{Dir: s.Dir, Master: master, Device: "desktop", Tor: s.Tor, TorConfig: s.TorConfig, Emit: func(b []byte) {
+	a := &core.App{Dir: s.Dir, Master: master, Device: "desktop", Version: s.Version, Update: s.Update, Tor: s.Tor, TorConfig: s.TorConfig, Emit: func(b []byte) {
 		mu.Lock()
 		defer mu.Unlock()
 		os.Stdout.Write(append(b, '\n'))

@@ -47,6 +47,9 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         /** Someone with our invite asks to connect. */
         void request(String name);
         void callChanged();
+        /** News about a new version of the app, and the end of the transport that was looking. See Updates. */
+        void update(int what, String version, int percent, String notes, String path);
+        void updateLost();
         /** News about a task or meeting, in words that give nothing away. */
         void plan(String news);
         /** A decoded-later voice frame (see Voice) with its position in the sender's stream. */
@@ -794,6 +797,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     }
 
     public void exited(String why) {
+        listener.updateLost();
         synchronized (this) {
             conns.clear();
             dialing.clear();
@@ -1919,6 +1923,17 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         synchronized (this) { r = asks.remove(id); }
         if (r != null) r.got(status, new String(body, java.nio.charset.StandardCharsets.UTF_8));
     }
+
+    // ---- new versions of the app (see Updates) ----
+
+    /** False if it cannot be asked now. */
+    synchronized boolean update(String dir, String file, String ours, boolean fetch) {
+        if (net == null || !netReady || torPercent < 100) return false;
+        net.update(dir, file, ours, fetch);
+        return true;
+    }
+
+    public void update(int what, String version, int percent, String notes, String path) { listener.update(what, version, percent, notes, path); }
 
     // ---- the Bluetooth backup, as one identity sees it (the mesh itself is in native/net/transport/mesh.go) ----
     // We always help carry other people's packets. Our own traffic takes this way only when there is no internet, or when

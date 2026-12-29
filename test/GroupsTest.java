@@ -14,6 +14,8 @@ public class GroupsTest {
     static void check(boolean ok, String what) { if (!ok) throw new AssertionError("FAILED: " + what); passed++; System.out.println("ok  " + what); }
 
     static final class Phone implements Node.Listener, Node.Storage, app.strata.core.Identity {
+        public void update(int what, String version, int percent, String notes, String path) { }
+        public void updateLost() { }
         final KeyPair kp; byte[] blob; Node n; String name;
         Phone(KeyPairGenerator g, int i) { kp = g.generateKeyPair(); name = "n" + i; open(); n.setName(name); n.address(String.join("", Collections.nCopies(56, "" + "abcdefghijklmnopqrstuvwxyz234567".charAt(i % 32))) + ".onion"); }
         void open() { n = new Node(this, this, this); }

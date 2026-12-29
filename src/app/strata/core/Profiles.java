@@ -141,6 +141,8 @@ public final class Profiles {
             public void request(String name) { listener.request(name); }
             public void callChanged() { listener.callChanged(); }
             public void plan(String news) { listener.plan(news); }
+            public void update(int what, String version, int percent, String notes, String path) { if (updates != null) updates.said(what, version, percent, notes, path); }
+            public void updateLost() { if (updates != null) updates.lost(); }
             public void radio(int link, byte[] data) {
                 if (current == null || current.node != self[0]) return;
                 if (data.length == 0) listener.radioClose(link); else listener.radioSend(link, data);
@@ -249,6 +251,15 @@ public final class Profiles {
         listener.callChanged();
         if (!clean) throw new IllegalStateException("It is gone from Strata, but some of its files could not be deleted yet. Strata tries again the next time it starts.");
     }
+
+    // ---- new versions ----
+
+    private volatile Updates updates;
+
+    /** now: our own version. file: the one in a release that is for this device. dir: where to put it. */
+    public Updates keepUpdated(String now, String file, java.io.File dir, Updates.Listener l) { return updates = new Updates(this, now, file, dir, l); }
+    public Updates updates() { return updates; }
+    void changed() { listener.changed(); }
 
     // ---- the Bluetooth network ----
 

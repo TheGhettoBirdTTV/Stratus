@@ -21,6 +21,7 @@ final class NetProcess {
         /** There is a network, but nothing comes through it. */
         void quiet(boolean yes);
         void http(int id, int status, byte[] body);
+        void update(int what, String version, int percent, String notes, String path);
         void exited(String why);
     }
 
@@ -111,6 +112,11 @@ final class NetProcess {
         } });
     }
 
+    /** Look for a version of Strata above ours, and maybe fetch this file of it. */
+    void update(final String dir, final String file, final String ours, final boolean fetch) {
+        send(17, new Wire.Writer() { public void write(DataOutputStream o) throws IOException { Wire.str(o, dir); Wire.str(o, file); Wire.str(o, ours); o.writeBoolean(fetch); } });
+    }
+
     /** Our own beacon keys, and those of everyone we want to recognise. */
     void mesh(final boolean on, final List<byte[]> mine, final Map<String, List<byte[]>> people) {
         send(13, new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
@@ -176,6 +182,7 @@ final class NetProcess {
                     case 8: events.dialFailed(Crypto.hex(Wire.get(m, 32)), m.available() > 0); break;
                     case 11: events.radio(m.readInt(), Wire.get(m, MAX)); break;
                     case 13: events.quiet(m.readByte() == 1); break;
+                    case 14: events.update(m.readByte(), Wire.str(m, 20), m.readInt(), Wire.str(m, 1 << 16), Wire.str(m, 1 << 12)); break;
                     case 12: events.sawNearby(Crypto.hex(Wire.get(m, 32)), m.readByte()); break;
                     case 10: events.http(m.readInt(), m.readInt(), Wire.get(m, MAX)); break;
                     case 9: why = Wire.str(m, MAX); break;

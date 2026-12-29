@@ -192,6 +192,9 @@ final class Screen: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScri
         case "copy": UIPasteboard.general.string = text
         case "share": offer([text])
         case "shareApp": offer([URL(string: "https://github.com/TheGhettoBirdTTV/Stratus/releases")!])
+        // Apple lets no app install anything, so this can only say that there is a new version, and show where it is.
+        case "updateReady": if UIApplication.shared.applicationState != .active { notify("There is a new version of Strata", "Open Strata to see how to get it", false) }
+        case "install": UIApplication.shared.open(URL(string: "https://github.com/TheGhettoBirdTTV/Stratus/releases/latest")!)
         case "look":
             view.backgroundColor = color(m["color"] as? String ?? "")
             light = m["light"] as? Bool == true

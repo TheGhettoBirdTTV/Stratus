@@ -344,3 +344,4 @@ textarea.field { padding: 14px 18px; line-height: 1.4; resize: vertical; } texta
 .lockup .btn { margin-top: 18px; }
 .foot.row .btn { padding: 0 12px; }
 .sheet .item { padding: 8px 0; } .sheet .item + .btn { margin-top: 10px; } .sheet .item .grow { padding-right: 14px; }
+.changes { white-space: pre-line; }

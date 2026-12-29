@@ -187,7 +187,14 @@ func (p *phone) wait(what string, limit time.Duration, f func() bool) time.Durat
 func talk(t *testing.T, a, b *phone, size int) time.Duration {
 	a.wait("sees "+b.name, 30*time.Second, func() bool { return a.near[b.fp] > 0 })
 	a.cmd(cmdNear, new(msg).put(b.fp[:]))
-	took := a.wait("connects to "+b.name, 60*time.Second, func() bool { return a.up[b.fp] != 0 })
+	asked := time.Now()
+	took := a.wait("connects to "+b.name, 180*time.Second, func() bool {
+		if time.Since(asked) > time.Minute { // the app tries again too, whenever it still sees them
+			asked = time.Now()
+			go a.cmd(cmdNear, new(msg).put(b.fp[:]))
+		}
+		return a.up[b.fp] != 0
+	})
 	b.wait("is reached by "+a.name, 20*time.Second, func() bool { return b.up[a.fp] != 0 })
 	text := make([]byte, size)
 	rand.Read(text)

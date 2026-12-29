@@ -74,10 +74,31 @@ async function lockSettings(what) {
   run('app.changed()');
 }
 
+// ---- new versions of Strata: the core finds, checks and fetches them, and they are put in place when Strata ends ----
+const updater = require('./update')({ exe: process.execPath, appimage: process.env.APPIMAGE });
+let fetched, last, leaving = false;  // what is here and checked; the last step; whether the computer is shutting down
+/** Someone pressed the button: now, and open the new version afterwards. */
+async function installNow(m) {
+  if (last || installNow.busy) return;
+  installNow.busy = true;
+  try { const place = await updater.prepare(m.path, m.version); last = () => place(true); app.quit(); } catch (e) {
+    if (e.code === 126 || e.code === 127 && /dismissed|authori/i.test(e.message)) say('Not installed. It stays here for when you want it.');
+    else { shell.openPath(m.path); say(MAC ? 'Strata could not replace itself. Drag the new one into your Applications folder.' : 'Strata could not install it by itself, so the installer was opened.'); }
+  }
+  installNow.busy = false;
+}
+/** Otherwise it happens unnoticed when Strata is closed, unless the system wants a password for it. */
+app.on('will-quit', (e) => {
+  if (leaving || !last && (!fetched || updater.kind === 'deb')) return;
+  e.preventDefault();
+  const go = last || (async () => (await updater.prepare(fetched.path, fetched.version))(false)), gone = !core || core.exitCode !== null ? null : new Promise((ok) => { core.once('exit', ok); setTimeout(ok, 15000); });
+  Promise.resolve(gone).then(go).catch(() => {}).then(() => { leaving = true; app.quit(); });
+});
+
 function startCore(key) {
   const bin = DEV && DEV.bin || path.join(app.isPackaged ? process.resourcesPath : __dirname, 'bin'), exe = WINDOWS ? '.exe' : '';
   core = spawn(path.join(bin, 'strata-core' + exe), [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
-  tell({ Dir: path.join(app.getPath('userData'), 'data'), Master: key, Tor: DEV && DEV.tor || path.join(bin, 'tor', 'tor' + exe), TorConfig: DEV && DEV.torConfig || '' });
+  tell({ Dir: path.join(app.getPath('userData'), 'data'), Master: key, Tor: DEV && DEV.tor || path.join(bin, 'tor', 'tor' + exe), TorConfig: DEV && DEV.torConfig || '', Version: app.isPackaged ? app.getVersion() : DEV.version || '', Update: updater.file });
   let rest = [];
   core.stdout.on('data', (b) => {
     for (let at; (at = b.indexOf(10)) >= 0; b = b.subarray(at + 1)) { rest.push(b.subarray(0, at)); const line = Buffer.concat(rest).toString(); rest = []; heard(JSON.parse(line)); }
@@ -126,6 +147,8 @@ function heard(m) {
     case 'play': if (robot) speech.hear(Buffer.from(m.a, 'base64'), m.who); else if (audio && !audio.isDestroyed()) audio.webContents.send('play', Buffer.from(m.a, 'base64')); break;
     case 'say': speech.say(m.text).then((b) => tell({ t: 'answer', id: m.id, a: b.toString('base64'), b: '' }), (e) => tell({ t: 'answer', id: m.id, a: '', b: e.message })); break;
     case 'news': news(m); break;
+    case 'updateReady': fetched = m.path ? m : null; news({ title: 'Strata ' + m.version + ' is ready', text: updater.kind === 'deb' ? 'Open Strata to install it' : 'Open Strata to restart it, or it is installed when you quit', sound: '' }); break;
+    case 'install': installNow(m); break;
     case 'radio': radio(m.a); break;
     case 'askBluetooth': if (LINUX) { if (m.state === 'off' && ble) ble.stdin.write('power\n'); else say('Your system does not let Strata use Bluetooth. Look in its Bluetooth settings.'); } else shell.openExternal(MAC ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth' : 'ms-settings:bluetooth'); break;
     case 'push': run(m.script); break;
@@ -177,6 +200,7 @@ function openWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('did-finish-load', () => { ready = true; openInvite(); });
   if (LINUX) win.webContents.on('before-input-event', (e, k) => { if (k.type === 'keyDown' && k.control && k.key.toLowerCase() === 'q') app.quit(); });  // not every Linux desktop shows the icon in the panel
+  if (WINDOWS) win.on('session-end', () => { leaving = true; });
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); hint(); } });
   win.loadURL(HOME + 'index.html');
 }
@@ -329,6 +353,7 @@ app.whenReady().then(async () => {
   setInterval(() => { if (after && powerMonitor.getSystemIdleTime() >= after * 60) lockNow(); }, 10000);
   powerMonitor.on('lock-screen', lockNow);
   powerMonitor.on('suspend', lockNow);
+  powerMonitor.on('shutdown', () => { leaving = true; });
   connect('');  // after an update, the copy that others start is updated too
   invite = invite || process.argv.find((a) => a.startsWith('strata:'));
   Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);

@@ -512,6 +512,16 @@ def main():
             call(1, "startCall", B); a.until("Wants to talk"); a.shot(f"23-ringing-{tag}"); a.tap("Decline"); a.until("Decline", gone=True)
             a.tap("Add someone"); a.shot(f"24-invite-{tag}"); a.tap("Back"); me()
         a.tap("Pebble"); ok("icon pebble" in rpc(0, "#log"), "icon choice reaches the phone"); a.tap("Garnet")
+        # New versions: what the settings and the list of chats say, and that installing is only possible when it makes sense.
+        if 0 not in GO:
+            rpc(0, "#update", "0||0||"); a.sync(300); ok(a.p.get_by_text("You have the newest version").count() == 1, "settings say when there is nothing new")
+            rpc(0, "#update", "2|0.11.0|40||"); a.sync(300); ok(a.p.get_by_text("Getting Strata 0.11.0: 40%").count() == 1, "and how far a download is")
+            ok("nothing to install" in str(rpc(0, "update", "install")), "what is not there cannot be installed")
+            rpc(0, "#update", "3|0.11.0|100|Updates by themselves.|/x/Strata-android.apk"); a.sync(300); a.p.get_by_text("Strata 0.11.0 is ready").scroll_into_view_if_needed(); a.shot("120-update")
+            rpc(0, "#update", "4||0||"); a.sync(300); ok(a.p.get_by_text("Strata 0.11.0 is ready").count() == 1, "a later check that fails does not lose a finished download")
+            a.p.locator(".screen").last.get_by_role("button", name="Install", exact=True).click(); a.sync(300); ok("install /x/Strata-android.apk" in rpc(0, "#log") and "found 0.11.0 /x/Strata-android.apk" in rpc(0, "#log"), "and it can be installed")
+            a.tap("Back"); a.shot("121-update-home"); ok(a.p.get_by_text("Ready to install").count() == 1, "the list of chats says so too")
+            rpc(0, "#update", "0||0||"); a.sync(300); ok(a.p.get_by_text("Ready to install").count() == 0, "until it is installed"); me()
         a.p.evaluate("document.querySelector('.screen:last-of-type .scroll').scrollTop = 1e5"); a.p.wait_for_timeout(100); a.shot("25-settings-end")
         a.tap("Back"); a.p.locator(".chat", has_text="Dana").click(); a.sync(); a.p.locator(".who").click(); a.sync(); a.tap("Block and delete"); a.shot("26-block")
         ok(a.p.get_by_text("You are both in Bird Seed crew").count() == 1, "blocking says what goes on in a shared group"); before = call(0, "invite")["text"]; a.p.get_by_role("checkbox", name="Make a new invite too").click(); a.shot("26-block-invite")

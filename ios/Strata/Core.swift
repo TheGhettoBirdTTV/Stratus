@@ -17,13 +17,13 @@ final class Core {
         keep.isExcludedFromBackup = true  // its key never leaves this phone, so a copy would be useless
         try? d.setResourceValues(keep)
         guard let master = Keys.master() else { return "This iPhone's key store did not answer. Restart it and try again." }
-        let problem = dir.path.withCString { p in master.withCString { m in
-            StrataStart(UnsafeMutablePointer(mutating: p), UnsafeMutablePointer(mutating: m)) { json, length in
+        let problem = dir.path.withCString { p in master.withCString { m in (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "").withCString { v in
+            StrataStart(UnsafeMutablePointer(mutating: p), UnsafeMutablePointer(mutating: m), UnsafeMutablePointer(mutating: v)) { json, length in
                 guard let json = json else { return }
                 let data = Data(bytes: json, count: Int(length))
                 DispatchQueue.main.async { Core.shared.receive(data) }
             }
-        } }
+        } } }
         guard let problem = problem else { return nil }
         defer { free(problem) }
         return String(cString: problem)

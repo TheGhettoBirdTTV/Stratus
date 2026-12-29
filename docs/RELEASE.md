@@ -1,14 +1,13 @@
 Strata for Android, iPhone, Mac, Windows and Linux. All of them talk to each other.
 
-**New in 0.10**
+**New in 0.11: Strata updates itself**
 
-- **Groups of up to 100 people, with several admins.** The owner makes others admins, and they can add and remove people and give tasks. Two admins can act at the same moment without undoing each other.
-- **Bluetooth without a hop limit.** With no internet, messages pass through any number of nearby devices with Strata, and every device helps carry them, for friends and strangers alike. Nobody in between can read them. There is no longer a switch for this in Strata: to stop it, switch off Bluetooth on the device.
-- **An AI assistant, if you want one,** on Mac, Windows and Linux. Let Claude or ChatGPT read and answer chats you choose, and take calls, in the background too. It is off until you switch it on. What it reads goes to the company behind it, and everything it writes is marked `[AI]`. [How it works](https://github.com/TheGhettoBirdTTV/Stratus#ai-assistant)
+- **Mac, Windows and Linux** fetch a new version by themselves and install it when you quit or restart Strata. The Linux `.deb` asks for your password.
+- **Android** fetches it on Wi-Fi and may ask before it installs.
+- **iPhone** tells you, because Apple allows no more. There is also a source for AltStore and SideStore, not yet tried on a real iPhone.
+- It checks through Tor, and accepts only what is signed with the key that has always signed the Android app. **Settings, Updates** has a button to check now.
 
-**Update everyone's Strata.** 0.10 does not talk Bluetooth with older versions, and older versions do not understand big groups or second admins. Messages and calls over the internet still work between them.
-
-The Bluetooth network is tested with up to 41 simulated devices in a row, not with a real crowd, and its radio code has not been tried on many real devices. Please try it before you count on it.
+**Install this one by hand, over the version you have.** 0.10 and older cannot update themselves. Your chats stay. From here on it happens by itself.
 
 | Your device | Download |
 |---|---|

@@ -1,0 +1,51 @@
+name: Update check
+# After a release: old copies of Strata must find it, check it, fetch it through Tor and be replaced by it.
+on: { workflow_dispatch: { inputs: { pretend: { description: The version the old copy says it is, default: 0.10.9 } } } }
+permissions: { contents: read }
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, parts: mac-arm64 mac-x64, flags: --mac --universal, app: dist-test/mac-universal/Strata.app/Contents/MacOS/Strata }
+          - { os: windows-2025, parts: win-x64, flags: --win --x64 }
+          - { os: ubuntu-24.04, parts: linux-x64, flags: --linux --x64 }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash } }
+    env: { CGO_ENABLED: '0', PRETEND: '${{ inputs.pretend }}', CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+        with: { go-version-file: native/net/go.mod, cache: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with: { node-version: 22 }
+      - run: for p in ${{ matrix.parts }}; do ci/desktop-parts.sh $p; done
+      - run: |
+          echo "$PRETEND" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+          cd desktop && npm ci && node node_modules/electron/install.js && ../ci/testable.sh ${{ matrix.flags }} -c.extraMetadata.version="$PRETEND"
+      - name: Mac
+        if: runner.os == 'macOS'
+        run: cd desktop && APP="$PWD/${{ matrix.app }}" node test-live-update.mjs shots
+        timeout-minutes: 40
+      - name: Windows
+        if: runner.os == 'Windows'
+        run: |
+          cd desktop && D="$(cygpath "$LOCALAPPDATA")/Programs/strata" && mkdir -p "$(dirname "$D")" && cp -r dist-test/win-unpacked "$D"
+          APP="$(cygpath -w "$D/Strata.exe")" node test-live-update.mjs shots
+        timeout-minutes: 40
+      - name: Linux, from a package
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq xvfb gnome-keyring dbus-x11 dpkg-dev
+          cd desktop && npx electron-builder --publish never --linux deb AppImage --x64 --prepackaged dist-test/linux-unpacked -c.extraMetadata.version="$PRETEND" -c.directories.output=old -c.linux.artifactName='old.${ext}'
+          sudo apt-get install -yq ./old/old.deb
+          # Nobody is here to type a password, so this one test lets the question be answered with yes.
+          printf '#!/bin/sh\nexec sudo "$@"\n' > "$RUNNER_TEMP/pkexec" && chmod +x "$RUNNER_TEMP/pkexec" && export PATH="$RUNNER_TEMP:$PATH"
+          APP=/opt/Strata/strata xvfb-run -a ../ci/keyring.sh node test-live-update.mjs shots
+          sudo apt-get remove -yq strata; sudo rm -rf /opt/Strata
+        timeout-minutes: 40
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with: { name: 'update-${{ runner.os }}', path: desktop/shots }

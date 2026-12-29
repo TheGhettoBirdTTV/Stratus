@@ -1,7 +1,7 @@
 {
   "name": "strata",
   "productName": "Strata",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Encrypted messages, calls, tasks and money between people, with no server",
   "author": "TheGhettoBirdTTV <TheGhettoBirdTTV@users.noreply.github.com>",
   "license": "Apache-2.0",
@@ -34,6 +34,7 @@
       "speech.js",
       "speech-worker.js",
       "connect.js",
+      "update.js",
       "worklet.js",
       "package.json"
     ],

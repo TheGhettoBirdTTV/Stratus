@@ -32,11 +32,12 @@ type platform interface {
 
 // api is everything the screens can see or do, as JSON.
 type api struct {
-	p      *profiles
-	phone  platform
-	audio  *phoneAudio
-	device string
-	ai     *assistant
+	p       *profiles
+	phone   platform
+	audio   *phoneAudio
+	device  string
+	ai      *assistant
+	updates *updates
 
 	locked atomic.Bool // by a password for the app: only calls can be seen and answered
 
@@ -162,6 +163,13 @@ func (a *api) do(method, x, y string) (out obj) {
 			p.node.set("tone", tone)
 			p.node.set("ring", ring)
 		})
+		return nil
+	case "update": // look for a new version and fetch it, or put it in place
+		if x == "install" {
+			a.updates.install()
+		} else {
+			a.updates.look()
+		}
 		return nil
 	case "ai": // the AI assistant of the identity on screen: nothing to look, or what to change and to what
 		if a.device != "desktop" {
@@ -591,7 +599,7 @@ func (a *api) state() obj {
 			requests = append(requests, obj{"fp": c.FP, "name": c.Name})
 		}
 		out = obj{"locked": false, "device": a.device, "name": n.name, "fp": n.fp, "pic": n.face, "tor": n.torPercent, "ready": n.isReady(), "look": n.settings["look"], "tone": n.settings["tone"], "ring": n.settings["ring"], "wallet": n.settings["wallet"] != "",
-			"icon": n.settings["icon"], "internet": n.hasNetwork(), "unsaved": n.journal.problem, "bluetooth": obj{"state": a.phone.radioState(), "near": len(n.near)}, "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now, "ai": n.aiSettings().On}
+			"icon": n.settings["icon"], "internet": n.hasNetwork(), "unsaved": n.journal.problem, "bluetooth": obj{"state": a.phone.radioState(), "near": len(n.near)}, "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now, "ai": n.aiSettings().On, "update": a.updates.show()}
 	})
 	return out
 }

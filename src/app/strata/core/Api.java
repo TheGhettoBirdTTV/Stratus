@@ -26,6 +26,8 @@ public final class Api {
         void shareApp();
         /** Asks for the permission Bluetooth needs, if it is missing. */
         void askBluetooth();
+        /** Puts a new version of the app in place. It was checked. */
+        void install(String path);
         /** Lets the user choose where to put a decrypted copy. */
         void save(String blob, String name, String mime);
         boolean locked();
@@ -81,6 +83,12 @@ public final class Api {
                     if (profiles.onCall() != null && profiles.onCall().node.callFull()) throw new IllegalStateException("This call is full. Up to 16 people can talk at once.");
                     phone.withMic(new Runnable() { public void run() { Profiles.Profile p = profiles.onCall(); if (p != null) p.node.answer(); } }); break;
                 case "hangup": { Profiles.Profile p = profiles.onCall(); if (p != null) p.node.hangUp(); break; }
+                case "update": {
+                    Updates u = profiles.updates();
+                    if (u == null) break;
+                    if (a.equals("install")) phone.install(u.ready()); else u.look(true);
+                    break;
+                }
                 case "switch": profiles.switchTo(a); break;
                 case "newIdentity": {
                     String icon = node().setting("icon"), tone = node().setting("tone"), ring = node().setting("ring");
@@ -352,7 +360,7 @@ public final class Api {
         for (Contact c : node().requests()) requests.add(person(c));
         return obj("locked", false, "name", node().name(), "fp", node().myFp, "pic", node().myFace(), "tor", node().torPercent(), "ready", node().ready(),
                 "look", node().setting("look"), "tone", node().setting("tone"), "ring", node().setting("ring"), "wallet", !node().setting("wallet").isEmpty(), "icon", node().setting("icon"), "internet", node().hasNetwork(), "unsaved", node().unsaved(),
-                "bluetooth", new Raw(obj("state", profiles.radioState(), "near", node().nearCount())), "chats", chats, "requests", requests, "identities", people, "identity", profiles.current().id, "call", new Raw(call));
+                "bluetooth", new Raw(obj("state", profiles.radioState(), "near", node().nearCount())), "chats", chats, "requests", requests, "identities", people, "identity", profiles.current().id, "call", new Raw(call), "update", new Raw(profiles.updates() == null ? "null" : profiles.updates().show()));
     }
 
     private static String person(Contact c) { return obj("fp", c.fp, "name", c.name); }
