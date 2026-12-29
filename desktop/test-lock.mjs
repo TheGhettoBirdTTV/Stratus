@@ -20,7 +20,8 @@ const state = () => page.evaluate(() => JSON.parse(Native.call('state', '', ''))
 await page.getByRole('button', { name: 'You', exact: true }).click(); await page.getByRole('button', { name: 'Profile and settings' }).click();
 ok(has('master.bin') && !has('master.sealed'), 'without a password, the system alone keeps the key');
 await page.getByRole('button', { name: 'Set a password' }).click(); await enter(app, 'correct horse', 'correct horse'); await page.getByText('now opens with your password').waitFor();
-ok(has('master.sealed') && !has('master.bin'), 'with one, the key is sealed under it too'); await page.getByRole('button', { name: 'Lock now' }).scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(out, 'k1-settings.png') });
+ok(has('master.sealed') && !has('master.bin'), 'with one, the key is sealed under it too'); await page.getByRole('button', { name: 'Lock now' }).scrollIntoViewIfNeeded().catch(() => {});  // only for the picture; the screen may be redrawn at that moment
+await page.screenshot({ path: path.join(out, 'k1-settings.png') });
 await page.getByRole('button', { name: 'Lock now' }).click(); await page.getByText('Strata is locked').waitFor(); await page.screenshot({ path: path.join(out, 'k2-locked.png') });
 const s = await state(); ok(s.locked && !s.chats && !s.name && await page.evaluate(() => Native.call('invite', '', '')) === '{}' && await page.getByText('Ann').count() === 0, 'locked, nothing can be seen or done');
 await page.getByRole('button', { name: 'Unlock' }).click(); await enter(app, 'wrong horse'); await until(async () => (await (await window(app, 'prompt.invalid')).getByText('not the password').count()) === 1, 'asked again'); ok((await state()).locked, 'a wrong password opens nothing');
