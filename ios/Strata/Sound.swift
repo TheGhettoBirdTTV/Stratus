@@ -1,4 +1,26 @@
 import AVFoundation
+import UserNotifications
+
+/// The sounds people can choose for news and calls (assets/ui/*.wav).
+enum Tunes {
+    static func file(_ name: String) -> URL? {
+        guard name.range(of: "^(tone|ring)-[a-z]{1,20}$", options: .regularExpression) != nil else { return nil }
+        let f = Bundle.main.bundleURL.appendingPathComponent("ui").appendingPathComponent(name + ".wav")
+        return FileManager.default.fileExists(atPath: f.path) ? f : nil
+    }
+
+    /// iOS finds a notification's sound only in this folder.
+    static func notification(_ name: String) -> UNNotificationSound? {
+        if name == "none" { return nil }
+        guard let from = file(name) else { return .default }
+        let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Sounds"), to = dir.appendingPathComponent(name + ".wav")
+        if !FileManager.default.fileExists(atPath: to.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? FileManager.default.copyItem(at: from, to: to)
+        }
+        return UNNotificationSound(named: UNNotificationSoundName(name + ".wav"))
+    }
+}
 
 /// Sound for calls: 16 kHz, 20 ms at a time, with the system's echo cancellation.
 final class Sound {
@@ -8,6 +30,7 @@ final class Sound {
     private var queued = 0
     private var left: [Int16] = []
     private var chime: Timer?
+    private var song: AVAudioPlayer?
 
     func talk() {
         ring(false)
@@ -62,10 +85,20 @@ final class Sound {
 
     func speaker(_ on: Bool) { try? AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none) }
 
-    func ring(_ on: Bool) {
+    func ring(_ on: Bool, _ name: String = "") {
         chime?.invalidate()
         chime = nil
-        guard on else { return }
+        song?.stop()
+        song = nil
+        guard on, name != "none" else { return }
+        if !name.isEmpty, let f = Tunes.file(name), let p = try? AVAudioPlayer(contentsOf: f) {
+            try? AVAudioSession.sharedInstance().setCategory(.soloAmbient)  // the silent switch applies to it
+            try? AVAudioSession.sharedInstance().setActive(true)
+            p.numberOfLoops = -1
+            p.play()
+            song = p
+            return
+        }
         AudioServicesPlayAlertSound(1005)
         chime = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { _ in AudioServicesPlayAlertSound(1005) }
     }

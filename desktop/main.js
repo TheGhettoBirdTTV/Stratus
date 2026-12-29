@@ -1,14 +1,16 @@
 'use strict';
 // The Mac, Windows and Linux app. It draws assets/ui, runs the core (native/net/desktop) as a program beside it, and does what
 // only the computer can: windows, notifications, sound, files and keeping one key safe. No page here can reach any network.
-const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, powerMonitor, protocol, safeStorage, session, shell, systemPreferences } = require('electron');
+require('./guard');
+const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, powerMonitor, session, shell, systemPreferences } = require('electron');
 const { spawn } = require('child_process');
-const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
+const fs = require('fs'), os = require('os'), path = require('path');
 
 const MAC = process.platform === 'darwin', WINDOWS = process.platform === 'win32', LINUX = process.platform === 'linux', HOME = 'https://strata.invalid/', RELEASES = 'https://github.com/TheGhettoBirdTTV/Stratus/releases';
 const DEV = app.isPackaged ? null : JSON.parse(process.env.STRATA_DEV || '{}');  // test settings; an installed app has none
 const inside = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'), icons = app.isPackaged ? path.join(process.resourcesPath, 'icons') : path.join(__dirname, 'icons');
 const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', svg: 'image/svg+xml', woff2: 'font/woff2' };
+const TUNE = /^(tone|ring)-[a-z]{1,20}$/;
 
 // Chromium itself must stay silent too: with no name lookups and a proxy that is not there, nothing can leave around Tor.
 for (const [k, v] of [['host-resolver-rules', 'MAP * ~NOTFOUND'], ['proxy-server', '127.0.0.1:9'], ['disable-background-networking'], ['disable-component-update'], ['disable-domain-reliability'],
@@ -23,38 +25,54 @@ const waiting = new Map();
 const tell = (m) => { if (core && core.stdin.writable) core.stdin.write(JSON.stringify(m) + '\n'); };
 const ask = (m) => new Promise((ok) => { m.id = 'q' + ++asked; waiting.set(m.id, ok); tell(m); });
 
-/** One random key, sealed by the Mac's Keychain, the Windows account or the Linux keyring. Everything on disk depends on it. */
-async function master() {
+// ---- the key to everything, and the lock ----
+const keys = require('./lock')(app.getPath('userData')), prefs = path.join(app.getPath('userData'), 'lock.json');
+let master, away = false, after = 5;  // minutes without anyone here, then it locks; 0 for never
+try { after = Number(JSON.parse(fs.readFileSync(prefs)).after) || 0; } catch (e) { /* the usual */ }
+
+async function getMaster() {
   if (DEV && DEV.master) return DEV.master;
-  const file = path.join(app.getPath('userData'), 'master.bin'), locked = path.join(app.getPath('userData'), 'master.lock');
-  // Some Linux desktops have no keyring. Electron would then use a password that everyone knows; we ask for a real one.
-  const safe = safeStorage.isEncryptionAvailable() && (!LINUX || safeStorage.getSelectedStorageBackend() !== 'basic_text');
-  if (LINUX && fs.existsSync(locked)) {
-    const b = fs.readFileSync(locked);
+  if (keys.locked()) {
     for (let note = ''; ; note = 'That is not the password.') {
       const p = await appPassword(false, note);
       if (!p) return null;
-      try {
-        const d = crypto.createDecipheriv('aes-256-gcm', stretch(p, b.subarray(0, 16)), b.subarray(16, 28));
-        d.setAuthTag(b.subarray(28, 44));
-        return Buffer.concat([d.update(b.subarray(44)), d.final()]).toString('hex');
-      } catch (e) { /* ask again */ }
+      const key = keys.unlock(p);
+      if (key) return key;
     }
   }
-  if (fs.existsSync(file)) {
-    if (!safe) throw new Error('The key to your data is in the keyring of the desktop you used before, and it cannot be reached now. Sign in to that desktop, or unlock its keyring, and open Strata again.');
-    try { return safeStorage.decryptString(fs.readFileSync(file)); } catch (e) { throw new Error('This computer did not give Strata the key to its data. Unlock your keyring or sign in again, then open Strata.'); }
-  }
-  const key = crypto.randomBytes(32);
-  if (safe) { fs.writeFileSync(file, safeStorage.encryptString(key.toString('hex')), { mode: 0o600 }); return key.toString('hex'); }
-  if (!LINUX) throw new Error('This computer has no safe place for keys, so Strata cannot start.');
-  const p = await appPassword(true, '');
-  if (!p) return null;
-  const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', stretch(p, salt), iv), sealed = Buffer.concat([c.update(key), c.final()]);
-  fs.writeFileSync(locked, Buffer.concat([salt, iv, c.getAuthTag(), sealed]), { mode: 0o600 });
-  return key.toString('hex');
+  if (!keys.isNew()) return keys.read();
+  const key = require('crypto').randomBytes(32).toString('hex');
+  if (keys.needed() && !LINUX) throw new Error('This computer has no safe place for keys, so Strata cannot start.');
+  const p = keys.needed() ? await appPassword(true, '') : '';
+  if (keys.needed() && !p) return null;
+  keys.keep(key, p);
+  return key;
 }
-const stretch = (p, salt) => crypto.scryptSync(p.normalize('NFKC'), salt, 32, { N: 1 << 17, r: 8, p: 1, maxmem: 1 << 28 });
+
+/** Strata goes on receiving, but shows nothing and does nothing until the password is given. */
+function lockNow() { if (!keys.locked() || away || !core) return; away = true; if (prompt) prompt.reply(''); tell({ t: 'lock', a: '1' }); run('app.changed()'); }
+async function unlock() {
+  if (!away || prompt) { if (prompt) prompt.focus(); return; }
+  for (let note = ''; ; note = 'That is not the password.') {
+    const p = await appPassword(false, note, win);
+    if (!p) return;
+    if (keys.unlock(p)) break;
+  }
+  away = false;
+  tell({ t: 'lock', a: '' });
+  run('app.changed()');
+}
+/** What the page may ask of the lock. The passwords themselves never pass through it. */
+async function lockSettings(what) {
+  if (what === 'now') { lockNow(); return; }
+  if (/^after \d{1,3}$/.test(what)) { after = Number(what.slice(6)); fs.writeFileSync(prefs, JSON.stringify({ after })); return; }
+  if (!['set', 'off'].includes(what) || prompt) return;
+  if (keys.locked()) { const p = await appPassword(false, 'First, the password you have now.', win); if (!p) return; if (!keys.unlock(p)) { say('That is not the password. Nothing was changed.'); return; } }
+  const p = what === 'set' ? await appPassword(true, '', win) : '';
+  if (what === 'set' && !p) return;
+  try { keys.keep(master, p); say(p ? 'Strata now opens with your password' : 'The password is gone'); } catch (e) { say(e.message); }
+  run('app.changed()');
+}
 
 function startCore(key) {
   const bin = DEV && DEV.bin || path.join(app.isPackaged ? process.resourcesPath : __dirname, 'bin'), exe = WINDOWS ? '.exe' : '';
@@ -170,7 +188,14 @@ function hint() {
 function openInvite() { if (invite && ready) { run('app.open(' + JSON.stringify(invite) + ')'); invite = null; } }
 function invited(url) { if (url && url.startsWith('strata:')) invite = url; if (!core) { if (prompt) prompt.focus(); return; } openWindow(); openInvite(); }
 
-ipcMain.on('native', async (e, method, a, b) => { e.returnValue = win && e.sender === win.webContents ? (await ask({ t: 'call', m: method, a, b })).a : '{}'; });
+ipcMain.on('native', async (e, method, a, b) => { 
+  if (!win || e.sender !== win.webContents) { e.returnValue = '{}'; return; }
+  if (method === 'tune') { e.returnValue = JSON.stringify(TUNE.test(a) ? { data: tune(a).toString('base64') } : {}); return; }
+  if (method === 'lock') { e.returnValue = JSON.stringify({ on: keys.locked(), needed: keys.needed(), after }); if (a) lockSettings(a); return; }
+  if (method === 'unlock') { e.returnValue = '{}'; unlock(); return; }
+  e.returnValue = (await ask({ t: 'call', m: method, a, b })).a;
+});
+const tune = (name) => fs.readFileSync(path.join(inside, 'assets', 'ui', name + '.wav'));
 
 function wear(name) {
   if (!['geode', 'pebble', 'overlap'].includes(name)) return;
@@ -181,7 +206,8 @@ function wear(name) {
 const shown = new Set();
 function news(m) {
   if (!m.always && win && !win.isDestroyed() && win.isFocused()) return;
-  const n = new Notification({ title: m.title, body: m.text });
+  const n = new Notification({ title: m.title, body: m.text, silent: !!m.sound });  // with a sound of our own, the system's stays quiet
+  if (TUNE.test(m.sound)) run(`app.chime(${JSON.stringify(m.sound)})`);
   shown.add(n);  // or it is thrown away before it is clicked
   n.on('click', () => { openWindow(); if (m.calendar) run('app.calendar()'); });
   n.on('close', () => shown.delete(n));
@@ -193,7 +219,7 @@ function news(m) {
 let ring;
 function line(m) {
   run('app.changed()');
-  if (m.ringing && !ring) { ring = new Notification({ title: 'Incoming call', body: 'Open Strata to answer', urgency: 'critical', timeoutType: 'never' }); ring.on('click', openWindow); ring.show(); openWindow(); if (MAC) app.dock.bounce('critical'); else win.flashFrame(true); }
+  if (m.ringing && !ring) { ring = new Notification({ title: 'Incoming call', body: 'Open Strata to answer', silent: true, urgency: 'critical', timeoutType: 'never' }); ring.on('click', openWindow); ring.show(); openWindow(); if (MAC) app.dock.bounce('critical'); else win.flashFrame(true); }
   if (!m.ringing && ring) { ring.close(); ring = null; }
   const wanted = m.ringing ? 'ring' : m.talking ? 'talk' : '';
   if (!wanted) { if (audio) audio.destroy(); audio = null; return; }
@@ -201,6 +227,8 @@ function line(m) {
   if (audio) audio.destroy();
   audio = new BrowserWindow({ show: false, webPreferences: secure('audio', 'audio') });
   audio.mode = wanted;
+  const mine = audio, song = m.ring || 'ring-geode';
+  if (wanted === 'ring' && TUNE.test(song)) audio.webContents.once('did-finish-load', () => { if (!mine.isDestroyed()) mine.webContents.send('ring', tune(song)); });
   audio.loadURL('https://audio.invalid/audio.html#' + wanted);
 }
 ipcMain.on('mic', (e, b) => { if (audio && !audio.isDestroyed() && e.sender === audio.webContents) tell({ t: 'mic', a: Buffer.from(b).toString('base64') }); });
@@ -228,22 +256,22 @@ function password(m) {
   const answer = (a, b) => { tell({ t: 'answer', id: m.id, a, b }); };
   if (prompt) { answer('', 'Finish the confirmation that is already open.'); return; }
   let done = false;
-  prompt = new BrowserWindow({ parent: win, modal: true, width: 400, height: m.fresh ? 400 : 300, useContentSize: true, resizable: false, minimizable: false, maximizable: false, title: 'Strata wallet', autoHideMenuBar: true, backgroundColor: '#3a1022', webPreferences: secure('prompt', 'prompt') });
+  prompt = new BrowserWindow({ parent: win, modal: true, width: 400, height: m.fresh ? 400 : m.detail ? 410 : 300, useContentSize: true, resizable: false, minimizable: false, maximizable: false, title: 'Strata wallet', autoHideMenuBar: true, backgroundColor: '#3a1022', webPreferences: secure('prompt', 'prompt') });
   prompt.setContentProtection(!DEV);
   prompt.reply = (secret) => { done = true; answer(secret || '', secret ? '' : 'Not confirmed, so nothing was done.'); prompt.destroy(); prompt = null; };
   prompt.on('close', () => { if (!done) prompt.reply(''); });
-  prompt.loadURL('https://prompt.invalid/prompt.html#' + encodeURIComponent((m.fresh ? '1' : '0') + m.why));
+  prompt.loadURL('https://prompt.invalid/prompt.html#' + encodeURIComponent((m.fresh ? '1' : '0') + m.why + '\n' + (m.detail || '')));
 }
 ipcMain.on('secret', (e, secret) => { if (prompt && e.sender === prompt.webContents) prompt.reply(String(secret)); });
 
-/** Where Linux has no keyring, Strata itself opens with a password. */
-function appPassword(fresh, note) {
+/** The password for Strata itself, where someone wants one or Linux has no keyring. */
+function appPassword(fresh, note, over) {
   return new Promise((ok) => {
     let done = false;
-    const w = prompt = new BrowserWindow({ width: 400, height: fresh ? 420 : 300, useContentSize: true, resizable: false, minimizable: false, maximizable: false, title: 'Strata', autoHideMenuBar: true, icon: path.join(icons, 'geode.png'), backgroundColor: '#3a1022', webPreferences: secure('prompt', 'prompt') });
+    const w = prompt = new BrowserWindow({ ...(over && !over.isDestroyed() && over.isVisible() ? { parent: over, modal: true } : {}), width: 400, height: fresh ? 420 : 300, useContentSize: true, resizable: false, minimizable: false, maximizable: false, title: 'Strata', autoHideMenuBar: true, icon: path.join(icons, 'geode.png'), backgroundColor: '#3a1022', webPreferences: secure('prompt', 'prompt') });
     w.reply = (secret) => { done = true; w.destroy(); prompt = null; ok(secret); };
     w.on('close', () => { if (!done) w.reply(''); });
-    w.loadURL('https://prompt.invalid/prompt.html#' + encodeURIComponent((fresh ? '3' : '2') + note));
+    w.loadURL('https://prompt.invalid/prompt.html#' + encodeURIComponent((fresh ? keys.needed() ? '3' : '4' : '2') + note));
   });
 }
 
@@ -282,7 +310,10 @@ app.whenReady().then(async () => {
   serve('vault', (url) => url.startsWith('https://vault.invalid/') && file(path.join(inside, 'assets', 'vault'), url.slice(22)));
   serve('audio', (url) => url.startsWith('https://audio.invalid/') && file(__dirname, url.slice(22).split('#')[0]));
   serve('prompt', (url) => url.startsWith('https://prompt.invalid/') && file(__dirname, url.slice(23).split('#')[0]));
-  try { const key = await master(); if (!key) { app.exit(0); return; } startCore(key); } catch (e) { fatal(e.message); return; }
+  try { master = await getMaster(); if (!master) { app.exit(0); return; } startCore(master); } catch (e) { fatal(e.message); return; }
+  setInterval(() => { if (after && powerMonitor.getSystemIdleTime() >= after * 60) lockNow(); }, 10000);
+  powerMonitor.on('lock-screen', lockNow);
+  powerMonitor.on('suspend', lockNow);
   invite = invite || process.argv.find((a) => a.startsWith('strata:'));
   Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
   openWindow();
@@ -290,7 +321,7 @@ app.whenReady().then(async () => {
     tray = new Tray(nativeImage.createFromPath(path.join(icons, 'geode.png')).resize(LINUX ? { width: 24, height: 24 } : { width: 16, height: 16 }));
     tray.setToolTip('Strata');
     tray.on('click', openWindow);
-    tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Strata', click: openWindow },
+    tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Strata', click: openWindow }, { label: 'Lock Strata', click: lockNow },
       { label: 'Start when I sign in', type: 'checkbox', checked: startsAtLogin(), click: (i) => startAtLogin(i.checked) }, { type: 'separator' }, { label: 'Quit', click: () => app.quit() }]));
   }
   // Rebuild connections at once after sleep or a change of network, instead of waiting for them to time out.

@@ -146,6 +146,11 @@ final class Screen: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScri
 
     func webView(_ w: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame f: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         guard w === web, prompt == "strata", let d = defaultText?.data(using: .utf8), let q = (try? JSONSerialization.jsonObject(with: d)) as? [String], q.count == 3 else { completionHandler("{}"); return }
+        if q[0] == "tune" {
+            let d = Tunes.file(q[1]).flatMap { try? Data(contentsOf: $0) }
+            completionHandler(d.map { "{\"data\":\"\($0.base64EncodedString())\"}" } ?? "{}")
+            return
+        }
         Core.shared.ask(["t": "call", "m": q[0], "a": q[1], "b": q[2]]) { completionHandler($0["a"] as? String ?? "{}") }
     }
 
@@ -175,14 +180,14 @@ final class Screen: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScri
             UNUserNotificationCenter.current().setBadgeCount(m["unread"] as? Int ?? 0)
         case "line":
             run("app.changed()")
-            if m["talking"] as? Bool == true { sound.talk() } else if m["ringing"] as? Bool == true { sound.stop(); sound.ring(true); if UIApplication.shared.applicationState != .active { notify("Incoming call", "Open Strata to answer", false) } } else { sound.stop() }
+            if m["talking"] as? Bool == true { sound.talk() } else if m["ringing"] as? Bool == true { sound.stop(); sound.ring(true, m["ring"] as? String ?? ""); if UIApplication.shared.applicationState != .active { notify("Incoming call", "Open Strata to answer", false) } } else { sound.stop() }
             UIDevice.current.isProximityMonitoringEnabled = m["talking"] as? Bool == true
         case "play": if let d = Data(base64Encoded: m["a"] as? String ?? "") { sound.play(d) }
         case "radio": ble.hear(m["a"] as? String ?? "")
         case "askBluetooth": UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
         case "speaker": sound.speaker(m["on"] as? Bool == true)
-        case "news": if UIApplication.shared.applicationState != .active { notify(m["title"] as? String ?? "", text, m["calendar"] != nil) }
-        case "reminders": plan(m["list"] as? [[String: Any]] ?? [])
+        case "news": if UIApplication.shared.applicationState != .active { notify(m["title"] as? String ?? "", text, m["calendar"] != nil, tune: m["sound"] as? String ?? "") }
+        case "reminders": plan(m["list"] as? [[String: Any]] ?? [], m["sound"] as? String ?? "")
         case "push": run(m["script"] as? String ?? "")
         case "copy": UIPasteboard.general.string = text
         case "share": offer([text])
@@ -206,7 +211,7 @@ final class Screen: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScri
         case "save": save(m)
         case "confirm":
             let id = m["id"] as? String ?? ""
-            Keys.wallet(m["who"] as? String ?? "", why: m["why"] as? String ?? "", fresh: m["fresh"] as? Bool == true) { Core.shared.tell(["t": "answer", "id": id, "a": $0, "b": $1]) }
+            Keys.wallet(m["who"] as? String ?? "", why: (m["detail"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? m["why"] as? String ?? "", fresh: m["fresh"] as? Bool == true) { Core.shared.tell(["t": "answer", "id": id, "a": $0, "b": $1]) }
         case "engine": engine(m)
         default: break
         }
@@ -237,21 +242,21 @@ final class Screen: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScri
 
     // ---- notifications: they never say who or what ----
 
-    private func notify(_ title: String, _ text: String, _ calendar: Bool, at: Date? = nil, id: String = UUID().uuidString) {
+    private func notify(_ title: String, _ text: String, _ calendar: Bool, at: Date? = nil, id: String = UUID().uuidString, tune: String = "") {
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = text
-        c.sound = .default
+        c.sound = Tunes.notification(tune)
         if calendar { c.userInfo = ["calendar": 1] }
         let when = at.map { UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0.timeIntervalSinceNow), repeats: false) }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: c, trigger: when))
     }
 
     /// iOS shows these by itself, so they arrive even when Strata is not running. It keeps 64 at most; the soonest matter.
-    private func plan(_ list: [[String: Any]]) {
+    private func plan(_ list: [[String: Any]], _ tune: String) {
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
         for (i, r) in list.sorted(by: { ($0["at"] as? Double ?? 0) < ($1["at"] as? Double ?? 0) }).prefix(60).enumerated() {
-            notify(r["text"] as? String ?? "", "Open Strata to see it", true, at: Date(timeIntervalSince1970: (r["at"] as? Double ?? 0) / 1000), id: "plan\(i)")
+            notify(r["text"] as? String ?? "", "Open Strata to see it", true, at: Date(timeIntervalSince1970: (r["at"] as? Double ?? 0) / 1000), id: "plan\(i)", tune: tune)
         }
     }
 

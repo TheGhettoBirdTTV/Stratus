@@ -1,11 +1,10 @@
 'use strict';
 // Sound for calls: 16 kHz, 20 ms at a time, with the system's echo cancellation.
 if (location.hash === '#ring') {
-  const c = new AudioContext();
-  setInterval(function chime() {
-    [659, 784, 988].forEach((f, i) => { const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + i * .16; o.frequency.value = f; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.16, t + .02); g.gain.exponentialRampToValueAtTime(.001, t + .5); o.connect(g).connect(c.destination); o.start(t); o.stop(t + .5); });
-    return chime;
-  }(), 2200);
+  Sound.ring(async (b) => {
+    const c = new AudioContext(), s = c.createBufferSource();
+    s.buffer = await c.decodeAudioData(new Uint8Array(b).slice().buffer); s.loop = true; s.connect(c.destination); s.start(); document.title = 'ringing';
+  });
 } else (async () => {
   const c = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' });
   await c.audioWorklet.addModule('worklet.js');

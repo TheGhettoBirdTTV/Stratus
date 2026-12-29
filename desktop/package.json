@@ -1,7 +1,7 @@
 {
   "name": "strata",
   "productName": "Strata",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Encrypted messages, calls, tasks and money between people, with no server",
   "author": "TheGhettoBirdTTV <TheGhettoBirdTTV@users.noreply.github.com>",
   "license": "Apache-2.0",
@@ -24,6 +24,8 @@
     "publish": null,
     "files": [
       "main.js",
+      "guard.js",
+      "lock.js",
       "preload.js",
       "prompt.html",
       "prompt.js",
@@ -133,6 +135,14 @@
       "perMachine": false,
       "deleteAppDataOnUninstall": false,
       "artifactName": "Strata-windows-setup.${ext}"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
     }
   }
 }
