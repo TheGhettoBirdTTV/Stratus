@@ -209,7 +209,7 @@ Then choose your team under Signing & Capabilities, change the bundle identifier
 
 A release is only published if all tests pass and `ci/verify-apk.sh` agrees that the Android app is signed by the approved key and was built from the same source. The owner approves a key by setting the repository variable `APK_SIGNER_SHA256`; without it, nothing is published.
 
-Then the owner runs `ci/sign-update.sh VERSION` on the computer that has the signing key. It checks every published file against the record of the build that made it, signs the list and uploads it as `update.txt`. **Only then do people's apps learn about the release.** What they are told about it is in `docs/WHATSNEW.txt`.
+Then the owner runs `ci/sign-update.sh VERSION` on the computer that has the signing key. It checks every published file against the record of the build that made it, and signs the list into `release/update.txt`. Once that is on `main`, GitHub checks it again and attaches it to the release. **Only then do people's apps learn about the release.** What they are told about it is in `docs/WHATSNEW.txt`.
 
 Whoever has the signing key can send an update to everyone, and without it nobody can. Keep it off GitHub, and keep a copy somewhere safe.
 

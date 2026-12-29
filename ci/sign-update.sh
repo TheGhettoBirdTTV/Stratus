@@ -1,6 +1,6 @@
 #!/bin/sh
-# The last step of a release: makes and uploads update.txt, the signed list that tells every Strata there is a new version.
-# Until this has run, nobody is offered the release. Usage, on the computer that has the signing key and never on GitHub:
+# The last step of a release: makes release/update.txt, the signed list that tells every Strata there is a new version.
+# Commit it to main, and GitHub attaches it to the release (.github/workflows/update-list.yml). Until then nobody is offered it. Usage, on the computer that has the signing key and never on GitHub:
 #   KEYSTORE=… KEYPASS_FILE=… APK_SIGNER_SHA256=… REPO=owner/name ci/sign-update.sh VERSION
 # It signs what is on the Releases page only after checking that GitHub's build made it, from this very revision.
 set -e
@@ -43,6 +43,5 @@ openssl pkcs12 -in "$KEYSTORE" -passin "file:$KEYPASS_FILE" -nocerts -nodes 2>/d
 openssl dgst -sha256 $P -verify native/net/transport/update.pem -signature "$D/sig" "$D/signed"
 { base64 -w0 "$D/sig"; echo; cat "$D/signed"; } > "$D/update.txt"
 (cd native/net && STRATA_LIST="$D/update.txt" STRATA_VERSION="$V" go test -count=1 -run '^TestSignedList$' ./transport)
-if [ -n "$TRY" ]; then cp "$D/update.txt" "$TRY"; echo "Written to $TRY, not uploaded."; exit; fi
-gh release upload "v$V" "$D/update.txt" --repo "$REPO" --clobber
-echo "Every Strata older than $V now learns about it."
+mkdir -p release && cp "$D/update.txt" release/update.txt
+echo "Signed: release/update.txt. Once it is on main, every Strata older than $V learns about it."
