@@ -112,8 +112,8 @@ def wallet(a, fp, br):
     J, B, tests = fp["Jess"], fp["Bird"], {}
     last = lambda who, chat: call(who, "chat", chat)["messages"][-1]
     val = lambda k: json.loads(call(0, "get", k)["value"] or "null")
-    fee_btc, fee_eth, fee_sol = "tb1qrekfv7sy48jjzn4h24knxay9yqqvghz6f9rufs", "0xa077FE4139b64FBC0C59e95aAf0e242aE06b28de", "B5CqgfEVh53naGgC9buzRNDBRvur9FDexVksq8EJ2e3b"
-    a.tap("You"); a.tap("Wallet"); a.shot("60-wallet-new"); ok(a.p.get_by_text("Test coins only").count() == 1, "the wallet says it holds test coins")
+    fee_btc, fee_eth, fee_sol = "bc1qrekfv7sy48jjzn4h24knxay9yqqvghz6rrc0jr", "0xa077FE4139b64FBC0C59e95aAf0e242aE06b28de", "B5CqgfEVh53naGgC9buzRNDBRvur9FDexVksq8EJ2e3b"
+    a.tap("You"); a.tap("Wallet"); a.shot("60-wallet-new"); ok(a.p.get_by_text("Real money").count() == 1 and a.p.get_by_text("est coins").count() == 0, "the wallet says it holds real money")
     rpc(0, "#refuse", 1); a.tap("Create a wallet"); a.until("Not confirmed"); ok(not call(0, "state")["wallet"], "no wallet without the screen lock"); rpc(0, "#refuse", 0); a.p.wait_for_timeout(2800)
     a.tap("Create a wallet"); a.until("Write these words"); a.shot("61-phrase"); words = a.p.locator(".phrase li").all_inner_texts()
     ok(len(words) == 12 and call(0, "state")["wallet"], "a wallet is made and its 12 words shown"); a.tap("I have written them down")
@@ -128,15 +128,16 @@ def wallet(a, fp, br):
     a.tap("Back"); a.tap("You"); a.tap("Wallet"); a.until("0.02 BTC"); a.until("2 ETH"); a.until("5 SOL"); a.p.wait_for_timeout(2600); a.shot("63-wallet"); ok(True, "coins arrive in all three balances")
     ok(all(":443" not in u for _, u in CH.log) and any("coinbase" in u for _, u in CH.log), "its requests really went out through Tor")
     # Bitcoin, in dollars. $100 is the top of the 0.65% bracket.
-    to = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
-    a.tap("Send"); a.p.get_by_label("Address to pay").fill("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsq"); a.p.get_by_label("Amount", exact=True).fill("100"); a.tap("Continue"); a.until("address", 60); a.p.wait_for_timeout(300); a.shot("64-typo"); ok(a.p.get_by_role("button", name="Confirm and send").count() == 0, "a mistyped address is refused"); a.p.wait_for_timeout(2800)
+    to = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+    a.tap("Send"); a.p.get_by_label("Address to pay").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5"); a.p.get_by_label("Amount", exact=True).fill("100"); a.tap("Continue"); a.until("address", 60); a.p.wait_for_timeout(300); a.shot("64-typo"); ok(a.p.get_by_role("button", name="Confirm and send").count() == 0, "a mistyped address is refused"); a.p.wait_for_timeout(2800)
     a.p.get_by_label("Address to pay").fill(to); a.shot("65-send"); a.tap("Continue"); a.until("Confirm and send"); a.shot("66-confirm")
     t = a.p.locator(".sheet").inner_text(); ok("Service fee, 0.65%" in t and "$100.00" in t and "$0.65" in t and "$99.35" in t, "the fee is shown before paying: $100 costs $0.65 and $99.35 arrives")
     a.tap("Confirm and send"); a.until("is on its way"); a.shot("67-sent"); a.tap("Done")
+    asked = [l for l in rpc(0, "#log").split("\1") if l.startswith("confirm Pay")]; ok(len(asked) == 1 and to in asked[0] and "BTC ($99.35)" in asked[0] and "leaves your wallet" in asked[0], "the phone's own question names amount and address: " + asked[0][:140])
     e = val("walletLog")[0]; from_addr = lambda x: chains.bs.address_to_scriptpubkey(x).data.hex(); pays = dict(CH.last_btc["outs"]); outs = {x: pays[from_addr(x)] for x in (to, fee_btc)}
     total = outs[to] + outs[fee_btc]; ok(outs[fee_btc] == int(total * 65 // 10000) and abs(total * CH.price["btc"] / 1e8 - 100) < .3, f"on the chain: {outs[to]} to them, {outs[fee_btc]} to Strata, together $100")
     a.tap("Back"); a.tap("You"); a.tap("Support Strata"); a.until("takes real Bitcoin"); a.shot("93-support"); ok("bc1qrekfv7sy48jjzn4h24knxay9yqqvghz6rrc0jr" in a.p.locator(".mono").last.inner_text(), "the support page shows the developer's Bitcoin address")
-    a.p.locator(".tabs button", has_text="Solana").last.click(); a.sync(); ok(fee_sol in a.p.locator(".mono").last.inner_text(), "and the others"); s0 = CH.sol_balance(fee_sol); a.tap("Try with test coins"); a.p.get_by_label("Amount", exact=True).last.fill("15"); a.tap("Continue"); a.until("all of it supports"); a.shot("94-support-confirm"); a.tap("Confirm and send"); a.until("is on its way"); a.tap("Done")
+    a.p.locator(".tabs button", has_text="Solana").last.click(); a.sync(); ok(fee_sol in a.p.locator(".mono").last.inner_text(), "and the others"); s0 = CH.sol_balance(fee_sol); a.tap("Send from my wallet"); a.p.get_by_label("Amount", exact=True).last.fill("15"); a.tap("Continue"); a.until("all of it supports"); a.shot("94-support-confirm"); a.tap("Confirm and send"); a.until("is on its way"); a.tap("Done")
     ok(CH.sol_balance(fee_sol) - s0 == 100_000_000, "a $15 gift arrives whole"); a.tap("Back"); a.tap("You"); a.tap("Wallet"); a.until("SOL")
     # Ethereum, everything but the network fee stays exact.
     a.tap("Send"); a.p.locator(".tabs button", has_text="Ethereum").click(); a.p.locator(".unit").click(); eto = "0x" + "11" * 20; a.p.get_by_label("Address to pay").fill(eto); a.p.get_by_label("Amount", exact=True).fill("0.5")
@@ -151,7 +152,7 @@ def wallet(a, fp, br):
     a.until("Asks for"); a.shot("74-asked"); a.p.locator(".pay .btn", has_text="Pay").last.click(); a.sync(); ok(a.p.get_by_role("textbox", name="Address to pay").count() == 0, "their address is filled in and fixed"); b0, s0 = CH.sol_balance(fee_sol), json.loads(call(1, "get", "wallet")["value"])["pub"]["sol"]
     a.tap("Continue"); a.until("Confirm and send"); a.shot("75-confirm-sol"); a.tap("Confirm and send"); a.until("is on its way"); a.tap("Done"); a.until("You paid"); a.shot("76-paid"); j.until("Says they paid you"); j.shot("77-paid-theirs")
     sent = CH.sol_balance(s0) + CH.sol_balance(fee_sol) - b0; ok((CH.sol_balance(fee_sol) - b0) == sent * 65 // 10000 and sent > 0, f"Solana in a chat: {CH.sol_balance(s0) / 1e9} arrives, {(CH.sol_balance(fee_sol) - b0) / 1e9} to Strata")
-    call(1, "send", B, "strata:pay1 ask btc test <b>x</b> 1"); a.until("strata:pay1 ask"); ok(a.p.locator(".pay").count() == 3, "a malformed money message is just text")
+    call(1, "send", B, "strata:pay1 ask btc real <b>x</b> 1"); a.until("strata:pay1 ask"); ok(a.p.locator(".pay").count() == 3, "a malformed money message is just text")
     j.tap("Back"); j.problems[:] = [p for p in j.problems if "404" not in p]  # the disguised script from media()
     ok(not j.problems, "Jess's screens clean " + str(j.problems[:3])); j.ctx.close(); a.p.bring_to_front(); a.tap("Back")
     # The line drops at the worst moment.
@@ -360,9 +361,41 @@ def people(a, fp):
     ok(d.p.get_by_text("no longer in this group").count() >= 1 and not d.p.get_by_label("Message", exact=True).is_visible(), "they can read but not write"); d.ctx.close()
     a.tap("Add people"); a.p.get_by_role("checkbox", name="Dana").click(); a.shot("76-add-people"); a.tap("Add to group"); a.sync(500); assert a.p.locator(".item", has_text="Dana").count() == 1; end = time.time() + 40
     while call(3, "chat", g)["out"]: assert time.time() < end; a.p.wait_for_timeout(150)
+    join(g, 3)
     a.tap("Back"); a.sync(); a.shot("77-group-notes"); ok(a.p.locator(".day", has_text="You added Dana").count() == 1, "and add them again, with notes in the chat"); a.tap("Back")
     call(2, "remove", g); a.until("Marcus left"); ok(True, "anyone can leave")
     a.tap("Add someone"); a.p.get_by_role("button", name="Share the app").scroll_into_view_if_needed(); a.shot("78-add-someone"); a.tap("Share the app"); a.shot("79-share-app"); a.tap("Copy the link" if 0 in GO else "Choose how to send it"); ok("shareapp" in rpc(0, "#log"), "the app can be shared from inside"); a.tap("Back")
+
+def join(g, *who):
+    """Says yes to an invitation to a group, once it is there."""
+    end = time.time() + 60
+    for i in who:
+        while not any(c["id"] == g for c in call(i, "state")["chats"]): assert time.time() < end; time.sleep(.2)
+        call(i, "join", g)
+
+def trouble(a, fp):
+    """What people see when the phone cannot save, when someone invites them to a group, and the sounds."""
+    J, B = fp["Jess"], fp["Bird"]
+    old = call(0, "invite")["text"]; a.tap("You"); a.tap("Profile and settings"); rpc(0, "#full", 1)
+    a.tap("Make a new invite"); a.until("No new invite yet"); a.shot("100-invite-failed"); ok(call(0, "invite")["text"] == old and a.p.get_by_text("no longer works").count() == 0, "a new invite that cannot be saved is not announced, and the old one still works")
+    a.tap("Try again"); a.until("No new invite yet"); a.tap("Cancel"); a.tap("Back"); a.until("Not saved"); a.shot("101-not-saved"); ok(True, "the warning stays on the first screen")
+    n = len(call(0, "chat", J)["messages"]); call(1, "send", B, "are you there?"); a.p.wait_for_timeout(2500); m = call(1, "chat", B)["messages"][-1]; ok(m["waiting"] == 1 and len(call(0, "chat", J)["messages"]) == n, "a message that cannot be stored is not confirmed: it waits with its sender")
+    a.p.locator(".chat", has_text="Jess").click(); a.sync(); a.p.get_by_label("Message", exact=True).fill("does this go?"); a.tap("Send"); a.until("it was not sent"); ok(a.p.get_by_label("Message", exact=True).input_value() == "does this go?", "what could not be sent stays in the box"); a.shot("102-not-sent"); a.p.get_by_label("Message", exact=True).fill(""); a.tap("Back")
+    a.tap("Try again"); ok(a.p.get_by_text("Not saved").count() == 1, "trying again too early changes nothing"); rpc(0, "#full", 0); a.tap("Try again"); a.until("Not saved", gone=True); a.until("are you there?", 60)
+    end = time.time() + 40
+    while call(1, "chat", B)["messages"][-1]["waiting"]: assert time.time() < end; a.p.wait_for_timeout(150)
+    ok(sum(m["text"] == "are you there?" for m in call(0, "chat", J)["messages"]) == 1, "with room again, it arrives once and is confirmed")
+    # An invitation.
+    g = call(1, "group", "Late night takes", ",".join([B] + ([fp["Marcus"]] if any(c["id"] == fp["Marcus"] for c in call(1, "state")["chats"]) else [])))["id"]; a.until("invites you to this group"); a.shot("103-invitation"); call(1, "send", g, "anyone up?"); a.p.wait_for_timeout(1500)
+    call(1, "startCall", g); a.p.wait_for_timeout(1500); ok(not call(0, "state")["call"], "a group we have not joined cannot ring"); call(1, "hangup")
+    a.p.locator(".chat", has_text="Late night takes").click(); a.sync(); a.shot("104-join"); ok(a.p.get_by_text("anyone up?").count() == 0 and not a.p.get_by_label("Message", exact=True).is_visible(), "nothing of it is shown before that"); a.tap("Join group"); a.until("anyone up?"); a.shot("105-joined"); ok(a.p.get_by_label("Message", exact=True).is_visible(), "joining opens it"); a.tap("Back"); call(1, "remove", g); a.p.wait_for_timeout(1200)
+    g2 = call(1, "group", "Spam", B)["id"]; a.until("Spam"); a.p.locator(".chat", has_text="Spam").click(); a.sync(); a.tap("Decline"); a.until("Spam", gone=True); end = time.time() + 40
+    while len(call(1, "chat", g2)["members"]) > 1: assert time.time() < end; a.p.wait_for_timeout(150)
+    ok(True, "declining takes it away, and the admin sees that"); call(1, "remove", g2); call(0, "remove", g)
+    # Sounds.
+    a.tap("You"); a.tap("Profile and settings"); a.p.locator(".item", has_text="Messages:").click(); a.sync(); a.p.get_by_role("radio", name="Harp").click(); a.sync(); a.p.get_by_role("radio", name="Lantern").click(); a.sync(); a.shot("106-sounds"); s = call(0, "state")
+    ok(s["tone"] == "tone-harp" and s["ring"] == "ring-lantern" and a.p.get_by_role("radio", name="Harp").get_attribute("aria-checked") == "true", "a sound for messages and one for calls can be chosen"); a.tap("Back"); ok(a.p.get_by_text("Messages: Harp").count() == 1 and a.p.get_by_text("Calls: Lantern").count() == 1, "and settings show them")
+    a.tap("Back")
 
 def locked(a, B, J):
     call(1, "startCall", B); rpc(0, "#lock", 1); a.until("Wants to talk"); a.shot("17-ringing-locked")
@@ -403,9 +436,10 @@ def main():
         a.tap("Back")
         call(3, "add", call(0, "invite")["text"]); a.until("Dana"); a.tap("Accept"); a.until("wants to connect", gone=True)
         if os.environ.get("ONLY") == "bluetooth":
-            call(0, "group", "Bird Seed crew", ",".join((fp["Jess"], fp["Dana"]))); a.until("Bird Seed crew"); a.p.wait_for_timeout(1500); bluetooth(a, fp, air.Air(rpc, (0, 1, 2, 3))); ok(not a.problems, "no errors " + str(a.problems[:5])); return
+            join(call(0, "group", "Bird Seed crew", ",".join((fp["Jess"], fp["Dana"])))["id"], 1, 3); a.until("Bird Seed crew"); a.p.wait_for_timeout(1500); bluetooth(a, fp, air.Air(rpc, (0, 1, 2, 3))); ok(not a.problems, "no errors " + str(a.problems[:5])); return
         if os.environ.get("ONLY") == "plans":
-            call(0, "group", "Bird Seed crew", ",".join((fp["Jess"], fp["Dana"]))); a.until("Bird Seed crew"); a.p.wait_for_timeout(1500); plans(a, fp); ok(not a.problems, "no errors " + str(a.problems[:5])); return
+            join(call(0, "group", "Bird Seed crew", ",".join((fp["Jess"], fp["Dana"])))["id"], 1, 3); a.until("Bird Seed crew"); a.p.wait_for_timeout(1500); plans(a, fp); ok(not a.problems, "no errors " + str(a.problems[:5])); return
+        if os.environ.get("ONLY") == "trouble": trouble(a, fp); ok(not a.problems, "no errors " + str(a.problems[:5])); return
         if os.environ.get("ONLY") == "wallet": wallet(a, fp, br); ok(not a.problems, "no errors " + str(a.problems[:5])); return
         # Conversation with Jess.
         a.p.locator(".chat", has_text="Jess").click(); a.sync()
@@ -427,8 +461,7 @@ def main():
         for n in ("Jess", "Marcus", "Dana"): a.p.get_by_role("checkbox", name=n).click()
         a.sync(); a.shot("11-new-group"); a.tap("Create group"); a.until("3 of 3 connected")
         g = [c for c in call(0, "state")["chats"] if c["group"]][0]["id"]
-        end = time.time() + 60
-        while not all(any(c["id"] == g for c in call(i, "state")["chats"]) for i in (1, 2, 3)): assert time.time() < end; time.sleep(.3)
+        join(g, 1, 2, 3)
         call(2, "send", g, "mic check for tonight?"); a.until("mic check"); call(3, "send", g, "I can do 8"); a.until("I can do 8")
         a.p.get_by_label("Message", exact=True).fill("8 works. I'll start the call"); a.tap("Send"); a.until(", delivered"); a.shot("12-group")
         # Call from the group.
@@ -446,11 +479,15 @@ def main():
         # Incoming, over the lock screen. Only phones have one.
         for i in (1, 2, 3): call(i, "hangup")
         if 0 not in GO: locked(a, B, J)
-        else: call(1, "startCall", B); a.until("Wants to talk"); a.tap("Answer"); a.until("Mute"); a.sync(900); a.shot("18-call"); call(1, "hangup"); a.until("Hang up", gone=True)
+        else:
+            rpc(0, "#lock", 1); a.until("Strata is locked"); a.shot("17-locked"); ok(a.p.locator(".chat").count() == 0 and "chats" not in call(0, "state") and rpc(0, "chat", J) == "{}" and picture(0, "face/x") == b"", "locked with a password, a computer shows nothing")
+            call(1, "startCall", B); a.until("Wants to talk"); a.shot("17-ringing-locked"); a.tap("Answer"); a.until("Hang up"); a.sync(900); ok(a.p.get_by_role("button", name="Back to chats").count() == 0, "but calls can be answered"); a.shot("18-call"); call(1, "hangup"); a.until("Hang up", gone=True)
+            ok(a.p.get_by_text("Strata is locked").count() == 1, "and it is locked again after"); rpc(0, "#lock", ""); a.until("Chats")
         deleting(a, fp)
         people(a, fp)
         bluetooth(a, fp, air.Air(rpc, (0, 1, 2, 3)))
         plans(a, fp)
+        trouble(a, fp)
         wallet(a, fp, br)
         identities(a, fp)
         # Settings and looks.
@@ -464,7 +501,8 @@ def main():
         a.tap("Pebble"); ok("icon pebble" in rpc(0, "#log"), "icon choice reaches the phone"); a.tap("Garnet")
         a.p.evaluate("document.querySelector('.screen:last-of-type .scroll').scrollTop = 1e5"); a.p.wait_for_timeout(100); a.shot("25-settings-end")
         a.tap("Back"); a.p.locator(".chat", has_text="Dana").click(); a.sync(); a.p.locator(".who").click(); a.sync(); a.tap("Block and delete"); a.shot("26-block")
-        a.tap("Block and delete"); a.until("Add someone"); a.p.wait_for_timeout(400)
+        ok(a.p.get_by_text("You are both in Bird Seed crew").count() == 1, "blocking says what goes on in a shared group"); before = call(0, "invite")["text"]; a.p.get_by_role("checkbox", name="Make a new invite too").click(); a.shot("26-block-invite")
+        a.tap("Block and delete"); a.until("Add someone"); a.p.wait_for_timeout(400); ok(call(0, "invite")["text"] != before, "and can change the invite too")
         ok(a.p.locator(".chat .name", has_text="Dana").count() == 0, "blocked person is gone")
         ok(a.p.evaluate("app.back()") is False, "back on the first screen leaves the app")
         ok(a.p.evaluate("document.documentElement.scrollWidth <= innerWidth"), "nothing overflows sideways")

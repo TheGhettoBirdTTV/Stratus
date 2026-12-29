@@ -4,7 +4,7 @@
   // ---- talking to the app ----
   function api(method, a, b) {
     var r = JSON.parse(Native.call(method, a == null ? "" : String(a), b == null ? "" : String(b)));
-    if (r.error) throw new Error(r.error);
+    if (r.error) { var e = new Error(r.error); e.told = true; throw e; }
     return r;
   }
   function attempt(f) { try { return f(); } catch (e) { toast(e.message); } }
@@ -14,10 +14,12 @@
 
   // ---- small helpers. Text always goes through text nodes, never through HTML. ----
   var SVG = "http://www.w3.org/2000/svg";
+  /** A tap whose action fails says why, and the screen goes back to how things really are. */
+  function guard(f) { return function (x) { try { return f.call(this, x); } catch (e) { if (!e.told) throw e; toast(e.message); load(); } }; }
   function h(tag, props) {
     var e = document.createElement(tag);
     for (var k in props) {
-      if (k === "on") e.addEventListener("click", props[k]);
+      if (k === "on") e.addEventListener("click", guard(props[k]));
       else if (k === "cls") e.className = props[k];
       else if (k in e) e[k] = props[k];
       else e.setAttribute(k, props[k]);
@@ -168,7 +170,7 @@
     if (toastEl) toastEl.remove();
     var t = toastEl = h("div", { cls: "toast", role: "status" }, text);
     root.appendChild(t);
-    setTimeout(function () { t.remove(); }, 2600);
+    setTimeout(function () { t.remove(); }, Math.max(2600, text.length * 55));
   }
 
   function welcome() {
@@ -202,9 +204,9 @@
           rows.push(h("div", { cls: "ask" }, h("div", { cls: "who" }, face(r.fp), h("div", {}, h("div", { cls: "name" }, r.name), h("div", { cls: "small dim" }, "Has your invite and wants to connect"))),
             h("div", { cls: "row" }, btn("Decline", function () { api("decline", r.fp); load(); }), btn("Accept", function () { api("accept", r.fp); load(); }, "main"))));
         });
-        var all = state.chats.filter(function (c) { return !c.hidden; }).sort(function (a, b) { return b.time - a.time; });
+        var all = state.chats.filter(function (c) { return !c.hidden; }).sort(function (a, b) { return !!b.by - !!a.by || b.time - a.time; });
         all.forEach(function (c) {
-          var last = c.text ? (c.note ? "" : c.mine ? "You: " : c.group ? c.from + ": " : "") + W.describe(c.text) : !c.accepted ? "Waiting for them to accept" : c.group ? c.size + " people" : c.nearby ? "Connected over Bluetooth. Say hello" : c.online ? "Connected. Say hello" : "Say hello";
+          var last = c.by ? c.by + " invites you to this group" : c.text ? (c.note ? "" : c.mine ? "You: " : c.group ? c.from + ": " : "") + W.describe(c.text) : !c.accepted ? "Waiting for them to accept" : c.group ? c.size + " people" : c.nearby ? "Connected over Bluetooth. Say hello" : c.online ? "Connected. Say hello" : "Say hello";
           var row = h("button", { cls: "chat" + (c.unread ? " new" : ""), on: function () { push(talk(c.id)); } }, face(c.id, c.group, c.pic),
             h("div", { cls: "mid" }, h("div", { cls: "name" }, h("span", {}, c.name)), h("div", { cls: "last" }, last)),
             h("div", { cls: "side" }, c.time ? shortTime(c.time) : "", c.unread ? h("div", {}, h("span", { cls: "count" }, c.unread > 99 ? "99+" : c.unread)) : null));
@@ -246,18 +248,28 @@
     };
   }
   function chatOptions(c) {
-    sheet(face(c.id, c.group, c.pic), h("h2", {}, c.name), btn("Delete chat", function () { if (c.out) askRemove(c.id, c.name, true, false, true); else askDelete(c.id, c.name, c.group); }, "wide", "bin"),
-      c.out ? null : btn(c.group ? "Leave group" : "Block and delete", function () { askRemove(c.id, c.name, c.group, c.admin); }, "wide"), btn("Cancel", closeSheet, "wide"));
+    sheet(face(c.id, c.group, c.pic), h("h2", {}, c.name), c.by ? null : btn("Delete chat", function () { if (c.out) askRemove(c.id, c.name, true, false, true); else askDelete(c.id, c.name, c.group); }, "wide", "bin"),
+      c.by ? btn("Decline", function () { decline(c); }, "wide") : c.out ? null : btn(c.group ? "Leave group" : "Block and delete", function () { askRemove(c.id, c.name, c.group, c.admin); }, "wide"), btn("Cancel", closeSheet, "wide"));
   }
+  function decline(c) { closeSheet(); api("remove", c.id); load(); home(); }
   function askDelete(id, name, group) {
     sheet(h("h2", {}, "Delete this chat?"), h("p", { cls: "dim" }, ("Every message, photo and file in it is removed from this " + here() + ", and anything not sent yet is cancelled. ") +
       (group ? "You stay in " + name + "." : name + " stays a contact.") + " Other people keep their copies."),
       btn("Delete chat", function () { closeSheet(); attempt(function () { api("deleteChat", id); }); load(); home(); }, "stop wide"), btn("Cancel", closeSheet, "wide"));
   }
   function askRemove(id, name, group, admin, out) {
-    var verb = out ? "Delete chat" : group ? "Leave group" : "Block and delete";
-    sheet(h("h2", {}, out ? "Delete this chat?" : group ? "Leave " + name + "?" : "Block " + name + "?"), h("p", { cls: "dim" }, (out ? ("It is removed from this " + here() + ".") : ("This also deletes the chat from this " + here() + ".")) + (group ? admin ? " Whoever has been in the group longest becomes the admin. You can choose someone yourself first, under Manage." : "" : " They can no longer reach you.")),
-      btn(verb, function () { closeSheet(); api("remove", id); load(); home(); }, "stop wide"), btn("Cancel", closeSheet, "wide"));
+    if (group) {
+      var verb = out ? "Delete chat" : "Leave group";
+      sheet(h("h2", {}, out ? "Delete this chat?" : "Leave " + name + "?"), h("p", { cls: "dim" }, (out ? "It is removed from this " + here() + "." : "This also deletes the chat from this " + here() + ".") + (admin ? " Whoever has been in the group longest becomes the admin. You can choose someone yourself first, under Manage." : "")),
+        btn(verb, function () { closeSheet(); api("remove", id); load(); home(); }, "stop wide"), btn("Cancel", closeSheet, "wide"));
+      return;
+    }
+    var fresh = false, shared = state.chats.filter(function (c) { return c.group && !c.out && !c.by && api("chat", c.id).members.some(function (m) { return m.fp === id; }); });
+    var row = h("button", { cls: "item", role: "checkbox", "aria-checked": "false", on: function () { fresh = !fresh; row.classList.toggle("on", fresh); row.setAttribute("aria-checked", String(fresh)); } },
+      h("div", { cls: "grow" }, "Make a new invite too", h("div", { cls: "small dim" }, "Someone who still has your invite can tell when this " + here() + " is nearby. A new one stops that, and nobody can use the old one any more.")), h("span", { cls: "tick" }, icon("tick")));
+    sheet(h("h2", {}, "Block " + name + "?"), h("p", { cls: "dim" }, "They can no longer write to you or call you directly, and are not told. This also deletes the chat from this " + here() + "."),
+      shared.length ? h("p", { cls: "dim" }, "You are both in " + shared.map(function (c) { return c.name; }).join(" and ") + ". There you still see each other's messages. To stop that, leave the group" + (shared.some(function (c) { return c.admin; }) ? " or remove them from it." : ".")) : null,
+      row, btn("Block and delete", function () { closeSheet(); api("remove", id, fresh ? "fresh" : ""); load(); home(); }, "stop wide"), btn("Cancel", closeSheet, "wide"));
   }
   function memberSheet(id, group, m) {
     sheet(face(m.fp, false, m.pic), h("h2", {}, m.name), btn("Make admin", function () {
@@ -299,7 +311,7 @@
   function meter(p) { var i = h("i"); i.style.width = Math.max(4, p) + "%"; return h("div", { cls: "bar", role: "progressbar", "aria-valuenow": p }, i); }
   function onAir(box) {
     var c = state.call;
-    fill(box, c && callHidden ? h("button", { cls: "onair", on: function () { callHidden = false; showCall(); } }, h("span", {}, "On a call with " + c.name), h("span", { cls: "t" }, "Return")) : null);
+    fill(box, state.unsaved ? h("div", { cls: "offline unsaved", role: "alert" }, h("div", { cls: "grow" }, h("b", {}, "Not saved"), h("div", { cls: "small" }, state.unsaved)), btn("Try again", function () { api("saveAgain"); load(); toast("Saved"); }, "slim")) : null, c && callHidden ? h("button", { cls: "onair", on: function () { callHidden = false; showCall(); } }, h("span", {}, "On a call with " + c.name), h("span", { cls: "t" }, "Return")) : null);
   }
 
   function talk(id) {
@@ -314,6 +326,18 @@
       var now = !!input.value.trim();
       if (now !== typed) { typed = now; fill(sendBtn, icon(now ? "send" : "mic")); sendBtn.setAttribute("aria-label", now ? "Send" : "Record a voice message"); }
       input.style.height = "auto"; input.style.height = Math.min(140, input.scrollHeight) + "px";
+    }
+    var asked = null;
+    /** Someone put us in a group. Until we say yes, nothing in it is shown or sent. */
+    function invitation(c) {
+      if (asked) return;
+      callBtn.style.visibility = "hidden"; gone.style.display = "none";
+      [planned, box, write].forEach(function (e) { e.style.display = "none"; });
+      fill(who, face(id, true, c.pic), h("div", {}, h("div", { cls: "name" }, c.name), h("div", { cls: "small dim" }, "Invitation")));
+      el.appendChild(asked = h("div", { cls: "scroll pad" }, h("p", { cls: "lead" }, c.by + " invites you to this group."), h("div", { cls: "block" }, h("h2", {}, "Who is in it"), c.members.filter(function (m) { return !m.me; }).map(function (m) {
+        return h("div", { cls: "item" }, face(m.fp, false, m.pic), h("div", { cls: "grow" }, m.name, m.admin ? h("div", { cls: "small dim" }, "Admin") : m.known ? null : h("div", { cls: "small dim" }, "Not one of your contacts")));
+      })), h("p", { cls: "dim small" }, "If you join, all of them can write to you here, call the group and see when you are connected. Photos from people you do not know wait until you tap them. You can leave at any time."),
+        h("div", { cls: "block stackup" }, btn("Join group", function () { api("join", id); sig = ""; load(); }, "main wide"), btn("Decline", function () { decline(c); }, "wide"))));
     }
     function record() {
       Media.stop();
@@ -335,8 +359,10 @@
         var c;
         try { c = api("chat", id); } catch (e) { return; }
         info = c;
+        if (c.by) { onAir(air); invitation(c); return; }
+        if (asked) { asked.remove(); asked = null; [planned, box, write].forEach(function (e) { e.style.display = ""; }); }
         onAir(air);
-        if (stack[stack.length - 1].el === el && !document.hidden && (!state.call || callHidden)) api("read", id);
+        if (stack[stack.length - 1].el === el && !document.hidden && (!state.call || callHidden)) try { api("read", id); } catch (e) { /* the warning above says so */ }
         var s = JSON.stringify([c, !!state.call, dayOf(Date.now()), Math.floor(Date.now() / 60000)]);
         if (state.call) { Media.stop(); if (recBar) recBar.pause(); }
         if (s === sig) return;
@@ -564,7 +590,7 @@
         if (c.group && !c.out) { /* shown above */ } else if (c.group) kids.push(h("p", { cls: "dim center" }, "You are no longer in this group."));
         else {
           var row = h("button", { cls: "item" + (c.verified ? " on" : ""), role: "checkbox", "aria-checked": String(c.verified), on: function () { api("verify", id, c.verified ? 0 : 1); load(); } }, h("div", { cls: "grow" }, "Our codes match"), h("span", { cls: "tick" }, icon("tick")));
-          kids.push(h("div", { cls: "block" }, h("h2", {}, "Safety code"), h("p", { cls: "dim small" }, "Ask " + c.name + " to read their code from their own profile. If it matches this one, nobody swapped the invite on the way."), digits(id), row));
+          kids.push(h("div", { cls: "block" }, h("h2", {}, "Safety code"), h("p", { cls: "dim small" }, "Compare it with the code in " + c.name + "'s own profile, in person or on a call where you know their voice. Do not compare it over the same chat that carried the invite: whoever could swap the invite could swap the code too. If the codes match, nobody did."), digits(id), row));
         }
         kids.push(h("div", { cls: "block stackup" }, btn("Delete chat", function () { if (c.out) askRemove(id, c.name, true, false, true); else askDelete(id, c.name, c.group); }, "wide", "bin"),
           c.out ? null : btn(c.group ? "Leave group" : "Block and delete", function () { askRemove(id, c.name, c.group, c.admin && c.members.length > 1); }, "wide")));
@@ -599,7 +625,7 @@
         btn(on("ios") ? "Send the link" : "Copy the link", function () { closeSheet(); attempt(function () { api("shareApp"); }); }, "main wide", "share"), btn("Cancel", closeSheet, "wide"));
       return;
     }
-    sheet(h("h2", {}, "Share the app"), h("p", { cls: "dim" }, "This sends the Strata installer itself, about 6 MB. Quick Share or Bluetooth is easiest when they are next to you. For Android 8 or newer."),
+    sheet(h("h2", {}, "Share the app"), h("p", { cls: "dim" }, "This sends the Strata installer itself, about 8 MB. Quick Share or Bluetooth is easiest when they are next to you. For Android 8 or newer."),
       h("p", { cls: "dim small" }, "On their phone: open the file, allow installing from that app when Android asks, then come back here to send your invite. Some mail apps refuse to carry installers."),
       btn("Choose how to send it", function () { closeSheet(); attempt(function () { api("shareApp"); }); }, "main wide", "share"), btn("Cancel", closeSheet, "wide"));
   }
@@ -722,6 +748,57 @@
       }); }); }, "main wide", "photo"),
       state.pic ? btn("Remove picture", function () { closeSheet(); api("picture", ""); load(); }, "wide") : null, btn("Cancel", closeSheet, "wide"));
   }
+  function newInvite() {
+    try { api("resetInvite"); toast("Your old invite no longer works"); }
+    catch (e) { sheet(h("h2", {}, "No new invite yet"), h("p", { cls: "dim" }, e.message), btn("Try again", function () { closeSheet(); newInvite(); }, "main wide"), btn("Cancel", closeSheet, "wide")); load(); }
+  }
+
+  // ---- sounds ----
+  var TONES = [["", ""], ["tone-pebble", "Pebble"], ["tone-drip", "Drip"], ["tone-chime", "Chime"], ["tone-glint", "Glint"], ["tone-hollow", "Hollow"], ["tone-harp", "Harp"], ["tone-owl", "Owl"], ["tone-spark", "Spark"], ["none", "No sound"]],
+    RINGS = [["", ""], ["ring-geode", "Geode"], ["ring-marimba", "Marimba"], ["ring-lantern", "Lantern"], ["ring-tide", "Tide"], ["ring-musicbox", "Music box"], ["ring-classic", "Classic bell"], ["ring-pulse", "Pulse"], ["ring-owl", "Night owl"], ["none", "No sound"]];
+  function usual(key) { return key === "ring" && on("desktop") ? "Geode" : on("desktop") ? "The computer's own" : on("ios") ? "The iPhone's own" : "The phone's own"; }
+  function tuneName(key) { var l = (key === "ring" ? RINGS : TONES).filter(function (x) { return x[0] === (state[key] || ""); })[0]; return !l || !l[0] ? usual(key) : l[1]; }
+  function sounds() {
+    var el = screen(), body = h("div", { cls: "scroll pad" });
+    add(el, [top("Sounds"), body]);
+    function list(key, all) {
+      return h("div", { cls: "tunes" }, all.filter(function (x) { return !(key === "ring" && on("desktop") && x[0] === "ring-geode"); }).map(function (x) {
+        var now = (state[key] || "") === x[0];
+        return h("button", { cls: "item" + (now ? " on" : ""), role: "radio", "aria-checked": String(now), on: function () {
+          api("set", key, x[0]);
+          var play = x[0] || (key === "ring" && on("desktop") ? "ring-geode" : "");
+          if (play && play !== "none") chime(play); else Media.stop();
+          load();
+        } }, h("div", { cls: "grow" }, x[0] ? x[1] : usual(key)), h("span", { cls: "tick" }, icon("tick")));
+      }));
+    }
+    return { el: el, close: function () { Media.stop(); }, update: function () {
+      fill(body, h("p", { cls: "dim small" }, "Tap one to hear it. It is used for every identity on this " + here() + ", so a sound never tells which of them it is for."),
+        h("div", { cls: "block" }, h("h2", {}, "Messages and reminders"), list("tone", TONES)), h("div", { cls: "block" }, h("h2", {}, "Calls"), list("ring", RINGS)));
+    } };
+  }
+  function chime(name) {
+    try { var d = api("tune", name).data; if (d) Media.chime(d); } catch (e) { /* silence is no reason to stop */ }
+  }
+
+  // ---- the lock (computers only; phones have their own) ----
+  function lockBlock() {
+    if (!on("desktop")) return null;
+    var l;
+    try { l = api("lock"); } catch (e) { return null; }
+    function times() {
+      sheet(h("h2", {}, "Lock when nobody is here"), [[1, "After 1 minute"], [5, "After 5 minutes"], [15, "After 15 minutes"], [60, "After an hour"], [0, "Only when this computer locks"]].map(function (t) {
+        return h("button", { cls: "item" + (l.after === t[0] ? " on" : ""), role: "radio", "aria-checked": String(l.after === t[0]), on: function () { api("lock", "after " + t[0]); closeSheet(); again(); } }, h("div", { cls: "grow" }, t[1]), h("span", { cls: "tick" }, icon("tick")));
+      }), btn("Cancel", closeSheet, "wide"));
+    }
+    return h("div", { cls: "block stackup" }, h("h2", {}, "App lock"), h("p", { cls: "dim small" }, l.on ? "Strata opens with your password, and locks " + (l.after ? "after " + (l.after === 60 ? "an hour" : l.after === 1 ? "a minute" : l.after + " minutes") + " without anyone here, and " : "") + "when this computer locks or sleeps." : "Anyone who uses this computer while you are signed in can open Strata. A password stops that, and is also needed to read its files."),
+      l.on ? [btn("Lock now", function () { api("lock", "now"); }, "main wide"), btn("When to lock", times, "wide"), btn("Change password", function () { api("lock", "set"); }, "wide"), l.needed ? null : btn("Remove password", function () { api("lock", "off"); }, "wide")] : btn("Set a password", function () { api("lock", "set"); }, "wide"));
+  }
+  var again = function () {};
+  function lockScreen() {
+    return h("section", { cls: "screen welcome lockup" }, h("div", { cls: "stone" }, h("img", { src: "geode-mark.svg", alt: "" })), h("div", { cls: "words" }, h("h1", {}, "Strata is locked"), h("p", { cls: "dim" }, "Messages still arrive. You see them when you unlock it."), btn("Unlock", function () { api("unlock"); }, "main wide")));
+  }
+
   function settings() {
     var el = screen(), body = h("div", { cls: "scroll pad" }), sig = "";
     add(el, [top(""), body]);
@@ -732,7 +809,8 @@
     }
     return {
       el: el, update: function () {
-        var s = JSON.stringify([state.pic, state.name, state.look, state.icon, state.ready, state.tor, state.identities.length, state.internet, state.bluetooth]);
+        var s = JSON.stringify([state.pic, state.name, state.look, state.icon, state.ready, state.tor, state.identities.length, state.internet, state.bluetooth, state.tone, state.ring, on("desktop") ? api("lock") : 0]);
+        again = function () { sig = ""; load(); };
         if (s === sig) return;
         sig = s;
         fill(body, h("button", { cls: "big", "aria-label": "Your picture", on: pictureSheet }, stone(state.fp, false, state.pic)), h("h1", { cls: "center" }, state.name),
@@ -742,17 +820,19 @@
           } }, "Change name")),
           h("div", { cls: "block" }, h("h2", {}, "Look"), picks(LOOKS, state.look || "garnet", "look", function (n) { return h("div", { cls: "demo " + n }, h("i"), h("i")); })),
           h("div", { cls: "block" }, h("h2", {}, "App icon"), picks(MARKS, state.icon || "geode", "icon", function (n) { return h("img", { src: n + ".svg", alt: "" }); })),
-          h("div", { cls: "block" }, h("h2", {}, "Your safety code"), h("p", { cls: "dim small" }, "Read this to a friend so they can check it is really you."), digits(state.fp)),
+          h("div", { cls: "block" }, h("h2", {}, "Sounds"), h("button", { cls: "item", on: function () { push(sounds()); } }, h("div", { cls: "grow" }, "Messages: " + tuneName("tone"), h("div", { cls: "small dim" }, "Calls: " + tuneName("ring"))), icon("next"))),
+          lockBlock(),
+          h("div", { cls: "block" }, h("h2", {}, "Your safety code"), h("p", { cls: "dim small" }, "Read this to a friend in person, or on a call where they know your voice, so they can check it is really you."), digits(state.fp)),
           h("div", { cls: "block" }, h("h2", {}, "Your invite"), h("p", { cls: "dim small" }, "If your invite reached the wrong people, make a new one. The old one stops working and your contacts stay."),
-            btn("Make a new invite", function () { attempt(function () { api("resetInvite"); toast("Your old invite no longer works"); }); }, "wide")),
+            btn("Make a new invite", function () { newInvite(); }, "wide")),
           h("div", { cls: "block" }, h("h2", {}, "Bluetooth backup"), h("button", { cls: "item" + (state.bluetooth.on ? " on" : ""), role: "checkbox", "aria-checked": String(state.bluetooth.on), "aria-label": "Bluetooth backup", on: function () { api("set", "bluetooth", state.bluetooth.on ? "off" : ""); load(); } },
             h("div", { cls: "grow" }, blueState(), state.bluetooth.on && state.bluetooth.near ? h("div", { cls: "small dim" }, state.bluetooth.near + (state.bluetooth.near === 1 ? " person" : " people") + " you know within reach") : null), h("span", { cls: "tick" }, icon("tick"))),
             state.bluetooth.on && (state.bluetooth.state === "denied" || state.bluetooth.state === "off") ? btn(state.bluetooth.state === "off" ? "Turn Bluetooth on" : "Allow Bluetooth", function () { api("set", "bluetooth", ""); load(); }, "wide") : null,
             h("p", { cls: "dim small" }, "Your messages use it only when there is no internet. The rest of the time this " + here() + " helps carry other people's, sealed so that it cannot read them or tell who they are for. It takes some battery. Calls and files over 1 MB wait for the internet.")),
-          h("div", { cls: "block" }, h("h2", {}, "How private is this?"), h("p", { cls: "dim small" }, "Everything is encrypted between your phones and travels through the Tor network, so nobody you talk to can see your IP address. That adds a short delay to calls. " +
+          h("div", { cls: "block" }, h("h2", {}, "How private is this?"), h("p", { cls: "dim small" }, "What you say is encrypted between your devices and travels through the Tor network, so the people you talk to do not see your IP address. That adds a short delay to calls. Tor makes you hard to trace, not impossible: someone who can watch large parts of the internet, or this " + here() + " itself, may still learn who talks to whom. " +
             (state.ready ? "You are connected now." : "Connecting now: " + state.tor + "%.")),
-            h("p", { cls: "dim small" }, "Strata has not been checked by outside security experts yet.")),
-          h("div", { cls: "block" }, h("h2", {}, "Erase " + state.name), h("p", { cls: "dim small" }, ("Destroys this identity's keys, contacts, chats and files on this " + here() + ". Its address stops working.") + (several() ? " Your other identities are not affected." : " You start again from nothing.")),
+            h("p", { cls: "dim small" }, "Strata has not been checked by independent security experts yet. Do not rely on it where your safety or a lot of money depends on it.")),
+          h("div", { cls: "block" }, h("h2", {}, "Erase " + state.name), h("p", { cls: "dim small" }, ("Deletes this identity's keys, contacts, chats and files from this " + here() + ". Its address stops working.") + (several() ? " Your other identities are not affected." : " You start again from nothing.")),
             btn("Erase this identity", function () {
               sheet(face(state.fp, false, state.pic), h("h2", {}, "Erase " + state.name + "?"), h("p", { cls: "dim" }, "This cannot be undone, and the people it knows are not told." + (state.wallet ? " Its wallet is destroyed too: without the recovery phrase on paper, any coins in it are lost." : "")),
                 btn("Erase " + state.name, function () { attempt(function () { api("erase", state.identity); restart(); }); }, "stop wide"), btn("Cancel", closeSheet, "wide"));
@@ -821,12 +901,16 @@
   }
   function load() { state = api("state"); theme(); update(); }
   function update() {
-    if (state.locked) { root.classList.add("locked"); stack.forEach(function (s) { s.el.remove(); if (s.close) s.close(); }); stack = []; closeSheet(); }
+    if (state.locked) {
+      root.classList.add("locked"); stack.forEach(function (s) { s.el.remove(); if (s.close) s.close(); }); stack = []; closeSheet();
+      if (on("desktop") && !lockUp) { root.appendChild(lockUp = lockScreen()); raise(); }
+    }
+    else if (lockUp) { lockUp.remove(); lockUp = null; root.classList.remove("locked"); update(); return; }
     else if (!stack.length) push(state.name ? chats() : welcome());
     else { stack[0].update(); if (stack.length > 1) stack[stack.length - 1].update(); }
     showCall();
   }
-  var queued = false;
+  var queued = false, lockUp = null;
   window.app = {
     changed: function () { if (!queued) { queued = true; setTimeout(function () { queued = false; load(); }, 30); } },
     back: function () {
@@ -835,6 +919,7 @@
       return pop();
     },
     say: toast,
+    chime: chime,
     calendar: function () { if (state.name && !state.locked && !stack.some(function (s) { return s.calendar; })) { while (stack.length > 1) pop(true); push(P.calendar()); } },
     wallet: function (job, json) { W.done(job, json); },
     camera: function (ok) { if (camera) camera(ok); },

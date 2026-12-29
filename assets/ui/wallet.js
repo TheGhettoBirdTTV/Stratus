@@ -2,7 +2,7 @@
 /** The wallet's screens. Keys and signing live in a separate page (assets/vault); this one only asks. */
 function WalletUI(U) {
   var here = U.here, h = U.h, btn = U.btn, face = U.face, sheet = U.sheet, closeSheet = U.closeSheet, toast = U.toast, api = U.api;
-  var COINS = { btc: ["Bitcoin", "BTC"], eth: ["Ethereum", "ETH"], sol: ["Solana", "SOL"] }, NET = "test";
+  var COINS = { btc: ["Bitcoin", "BTC"], eth: ["Ethereum", "ETH"], sol: ["Solana", "SOL"] }, NET = "real";
   var jobs = {}, count = 0, seen = null, seenFor = "";
 
   function run(op, args) {
@@ -15,16 +15,19 @@ function WalletUI(U) {
   function done(id, json) { var f = jobs[id]; delete jobs[id]; if (f) f(JSON.parse(json)); }
   function get(k, or) { var v = api("get", k).value; return v ? JSON.parse(v) : or; }
   function set(k, v) { api("set", k, JSON.stringify(v)); }
-  function base(more) { var a = { net: NET, pub: get("wallet").pub, btcState: get("walletBtc", null) }; for (var k in more) a[k] = more[k]; return a; }
+  function base(more) { var a = { net: NET, pub: get("wallet").pub, btcState: btcState() }; for (var k in more) a[k] = more[k]; return a; }
+  // Which Bitcoin addresses are in use. What older versions kept here was about test coins.
+  function btcState() { var s = get("walletBtc", null); return s && s.real ? s : null; }
+  function keepBtc(s) { s.real = 1; set("walletBtc", s); }
   function dollars(n) { return n == null ? "" : n > 0 && n < .01 ? "under $0.01" : "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function short(a) { return a.length > 20 ? a.slice(0, 10) + "…" + a.slice(-8) : a; }
   function trim(n) { var p = String(n).split("."); return p[1] && p[1].length > 8 ? p[0] + "." + p[1].slice(0, 8) : String(n); }
   function coinMark(c) { return h("span", { cls: "coin " + c }, COINS[c][1]); }
   function busy(text) { return sheet(h("h2", {}, text), h("div", { cls: "bar run" }, h("i")), h("p", { cls: "dim small" }, "This goes through Tor and can take a little while.")); }
-  function tests() { return h("p", { cls: "testing" }, "Test coins only, worth no real money."); }
+  function careful() { return h("p", { cls: "testing" }, "Real money. This wallet has not been checked by independent experts yet, so keep only small amounts in it."); }
 
   // ---- the log of payments made from here ----
-  function log() { return get("walletLog", []); }
+  function log() { return get("walletLog", []).filter(function (e) { return e.net === NET; }); }
   function record(e) { var l = log().filter(function (x) { return x.txid !== e.txid; }); l.unshift(e); set("walletLog", l.slice(0, 100)); }
 
   // ---- main screen ----
@@ -33,13 +36,13 @@ function WalletUI(U) {
     U.add(el, [U.top("Wallet"), body, foot]);
     function draw() {
       if (!U.state().wallet) {
-        U.fill(body, tests(), h("div", { cls: "empty near" }, h("div", { cls: "coins" }, coinMark("btc"), coinMark("eth"), coinMark("sol")), h("h2", {}, "A wallet for " + U.state().name),
+        U.fill(body, careful(), h("div", { cls: "empty near" }, h("div", { cls: "coins" }, coinMark("btc"), coinMark("eth"), coinMark("sol")), h("h2", {}, "A wallet for " + U.state().name),
           h("p", { cls: "dim" }, "Hold, send and receive Bitcoin, Ethereum and Solana. " + (U.state().device === "desktop" ? "Only this computer has the key, and every payment needs your wallet password." : ("Only this " + here() + " has the key, and every payment needs your screen lock.")))), fees());
         U.fill(foot, btn("Create a wallet", create, "main"), btn("I have one", restore));
         return;
       }
       var now = seen || {};
-      U.fill(body, tests(), get("walletSafe", 0) ? null : h("button", { cls: "ask warn", on: reveal }, h("b", {}, "Write down your recovery phrase"), h("div", { cls: "small dim" }, "Without it, a lost or broken phone means lost coins.")),
+      U.fill(body, careful(), get("walletSafe", 0) ? null : h("button", { cls: "ask warn", on: reveal }, h("b", {}, "Write down your recovery phrase"), h("div", { cls: "small dim" }, "Without it, a lost or broken phone means lost coins.")),
         Object.keys(COINS).map(function (c) {
           var v = now[c] || {};
           return h("button", { cls: "chat money", on: function () { receive(c); } }, coinMark(c), h("div", { cls: "mid" }, h("div", { cls: "name" }, h("span", {}, COINS[c][0])),
@@ -54,7 +57,7 @@ function WalletUI(U) {
       loading = true;
       run("overview", base()).then(function (r) {
         loading = false; seen = r; seenFor = U.state().identity;
-        if (r.btc && r.btc.state) set("walletBtc", r.btc.state);
+        if (r.btc && r.btc.state) keepBtc(r.btc.state);
         if (open) draw();
       }, function (e) { loading = false; if (open) toast(e.message); });
       follow(function () { if (open) draw(); });
@@ -99,7 +102,7 @@ function WalletUI(U) {
   }
 
   // ---- making, restoring, showing, removing ----
-  function create() { busy("Making your wallet"); run("create").then(function () { set("walletBtc", { r: 0, c: 0, done: 1 }); closeSheet(); U.load(); reveal(); }, fail); }
+  function create() { busy("Making your wallet"); run("create").then(function () { keepBtc({ r: 0, c: 0, done: 1 }); closeSheet(); U.load(); reveal(); }, fail); }
   function fail(e) { closeSheet(); toast(e.message); }
   function restore() {
     var f = h("textarea", { cls: "field words-in", rows: 4, placeholder: "word word word", autocomplete: "off", spellcheck: false, "aria-label": "Recovery phrase", autocapitalize: "none" });
@@ -123,7 +126,8 @@ function WalletUI(U) {
       U.fill(box, h("div", { cls: "code small" }, U.qr(addr)), h("p", { cls: "break mono" }, addr));
     }
     sheet(h("div", { cls: "tabs" }, Object.keys(COINS).map(function (c) { return h("button", { cls: c === coin ? "on" : "", on: function () { if (c !== coin) receive(c); } }, COINS[c][0]); })), box,
-      h("p", { cls: "dim small" }, coin === "btc" ? "Only send test Bitcoin (signet) here. A new address is used after each payment." : "Only send test " + COINS[coin][0] + " (" + (coin === "eth" ? "Sepolia" : "devnet") + ") here."),
+      get("walletSafe", 0) ? null : h("button", { cls: "ask warn", on: reveal }, h("b", {}, "First, write down your recovery phrase"), h("div", { cls: "small dim" }, "Without it, a lost or broken " + here() + " means lost coins.")),
+      h("p", { cls: "dim small" }, coin === "btc" ? "Send only Bitcoin here, from any wallet or exchange. A new address is used after each payment." : coin === "eth" ? "Send only Ethereum (ETH) here, on the Ethereum network itself. Tokens, and ETH on other networks such as Base or Arbitrum, do not show up in Strata." : "Send only Solana (SOL) here. Tokens do not show up in Strata."),
       btn("Copy address", function () { if (a) { api("copy", a); toast("Copied"); } }, "main wide", "paste"), btn("Close", closeSheet, "wide"));
     if (a) show(a); else run("address", base({ coin: coin })).then(function (r) { a = r.address; show(a); }, fail);
   }
@@ -149,9 +153,9 @@ function WalletUI(U) {
       if (!to.value.trim()) { toast("Enter or scan an address"); return; }
       if (!amt) { toast("Enter an amount"); sum.focus(); return; }
       busy("Checking prices and fees");
-      run("quote", base({ coin: coin, to: to.value, amount: amt, inDollars: inDollars && !all })).then(function (q) { if (q.btcState) set("walletBtc", q.btcState); confirm(q, how); }, fail);
+      run("quote", base({ coin: coin, to: to.value, amount: amt, inDollars: inDollars && !all })).then(function (q) { if (q.btcState) keepBtc(q.btcState); confirm(q, how); }, fail);
     }
-    U.add(el, [U.top(how.who ? "Pay " + how.who : "Send"), h("div", { cls: "scroll pad" }, tests(), tabs, how.to ? h("p", { cls: "small dim break" }, "To " + how.who + ", " + how.to) : h("div", { cls: "row to" }, to, U.iconBtn("scan", "Scan an address", function () {
+    U.add(el, [U.top(how.who ? "Pay " + how.who : "Send"), h("div", { cls: "scroll pad" }, tabs, how.to ? h("p", { cls: "small dim break" }, "To " + how.who + ", " + how.to) : h("div", { cls: "row to" }, to, U.iconBtn("scan", "Scan an address", function () {
       U.push(U.scan(function (t) { if (t.length > 120) return false; to.value = t; U.pop(); return true; }, "Point at their address code."), true); })),
       h("div", { cls: "row to" }, sum, unit), h("div", { cls: "row between" }, have, h("button", { cls: "link", on: function () { all = true; inDollars = false; draw(); sum.value = "Everything"; } }, "Send everything")),
       h("p", { cls: "dim small" }, "The amount is what leaves you, before the coin's network fee. Strata's service fee comes out of it.")), h("div", { cls: "foot" }, go)]);
@@ -160,7 +164,7 @@ function WalletUI(U) {
   }
   function confirm(q, how) {
     var why = q.waived === "support" ? "No service fee: all of it supports Strata." : q.waived === "small" ? "No service fee on this one: it would be too small for the network to carry." : q.waived === "account" ? "No service fee on this one." : "";
-    sheet(h("h2", {}, "Send " + trim(q.amount.coin) + " " + COINS[q.coin][1] + "?"), tests(), lines([["You send", amount(q.coin, q.amount)], q.waived ? null : ["Service fee, " + q.rate + "%", ["−", amount(q.coin, q.service)]],
+    sheet(h("h2", {}, "Send " + trim(q.amount.coin) + " " + COINS[q.coin][1] + "?"), lines([["You send", amount(q.coin, q.amount)], q.waived ? null : ["Service fee, " + q.rate + "%", ["−", amount(q.coin, q.service)]],
       [(how.who || "They") + (how.who ? " receives" : " receive"), amount(q.coin, q.gets), "strong"], ["Network fee, on top", amount(q.coin, q.network)], ["Leaves your wallet", amount(q.coin, q.total)]]),
       why ? h("p", { cls: "small dim" }, why) : null, h("p", { cls: "small dim break" }, "To " + q.to), h("p", { cls: "small dim" }, "Payments cannot be undone."),
       btn("Confirm and send", function () {
@@ -195,9 +199,8 @@ function WalletUI(U) {
     function draw() {
       U.fill(body, h("p", { cls: "dim lead" }, "Strata has no ads and no subscriptions. If you like it, you can send its developer a gift in Bitcoin, Ethereum or Solana. Strata takes no service fee from it."),
         h("div", { cls: "tabs" }, Object.keys(COINS).map(function (c) { return h("button", { cls: c === coin ? "on" : "", "aria-pressed": String(c === coin), on: function () { coin = c; draw(); } }, COINS[c][0]); })),
-        to ? [h("div", { cls: "code small" }, U.qr(to[coin].real)), h("p", { cls: "break mono center" }, to[coin].real), h("p", { cls: "dim small center" }, "This address takes real " + COINS[coin][0] + ", from any wallet app or exchange. Send only " + COINS[coin][0] + " to it. Payments are public and cannot be undone."),
-          NET === "test" ? h("div", { cls: "block" }, tests(), h("p", { cls: "dim small" }, "The wallet inside Strata has no real money yet, so sending from it is only a way to try it out.")) : null] : note);
-      U.fill(foot, to ? [btn("Copy address", function () { api("copy", to[coin].real); toast("Copied"); }, "main", "paste"), btn(NET === "test" ? "Try with test coins" : "Send from my wallet", function () { need(function () { send({ coin: coin, to: to[coin][NET], who: "Strata" }); }); })] : null);
+        to ? [h("div", { cls: "code small" }, U.qr(to[coin].real)), h("p", { cls: "break mono center" }, to[coin].real), h("p", { cls: "dim small center" }, "This address takes real " + COINS[coin][0] + ", from any wallet app or exchange. Send only " + COINS[coin][0] + " to it. Payments are public and cannot be undone.")] : note);
+      U.fill(foot, to ? [btn("Copy address", function () { api("copy", to[coin].real); toast("Copied"); }, "main", "paste"), btn("Send from my wallet", function () { need(function () { send({ coin: coin, to: to[coin].real, who: "Strata" }); }); })] : null);
     }
     draw();
     run("support").then(function (r) { to = r; draw(); }, function (e) { U.fill(note, e.message); });
@@ -223,7 +226,7 @@ function WalletUI(U) {
       title = m.mine ? "You want to send " + a : "Wants to send you " + a; sub = m.mine ? "Waiting for their address" : "They need your address first";
       if (!m.mine && p.net === NET) act = btn("Share my address", function () { need(function () { answer(p, chat); }); }, "main wide");
     } else { title = m.mine ? "You paid. " + a + " arrives" : "Says they paid you " + a; sub = m.mine ? "Transaction " + short(p.what) : "Your wallet shows when it arrives"; }
-    return h("div", { cls: "b pay" }, h("div", { cls: "row" }, coinMark(p.coin), h("div", {}, h("b", {}, title), h("div", { cls: "sub break" }, sub), h("div", { cls: "sub" }, p.net === "test" ? "Test coins" : ""))), act);
+    return h("div", { cls: "b pay" }, h("div", { cls: "row" }, coinMark(p.coin), h("div", {}, h("b", {}, title), h("div", { cls: "sub break" }, sub), h("div", { cls: "sub" }, p.net === "test" ? "Made with test coins by an older version" : ""))), act);
   }
   function answer(p, chat) {
     run("address", base({ coin: p.coin })).then(function (r) {
@@ -249,7 +252,7 @@ function WalletUI(U) {
         }).catch(fail);
       }
       draw();
-      sheet(h("h2", {}, "Money with " + name), tests(), tabs, f, h("p", { cls: "dim small" }, "To send, " + name + " first shares an address. Strata's service fee of 0.1% to 0.75% comes out of the amount."), btn("Offer to send", function () { go("offer"); }, "main wide"), btn("Ask for money", function () { go("ask"); }, "wide"), btn("Cancel", closeSheet, "wide"));
+      sheet(h("h2", {}, "Money with " + name), tabs, f, h("p", { cls: "dim small" }, "To send, " + name + " first shares an address. Strata's service fee of 0.1% to 0.75% comes out of the amount."), btn("Offer to send", function () { go("offer"); }, "main wide"), btn("Ask for money", function () { go("ask"); }, "wide"), btn("Cancel", closeSheet, "wide"));
     });
   }
 

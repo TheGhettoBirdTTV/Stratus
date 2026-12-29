@@ -18,7 +18,7 @@ class Peer:
             elif t in ("changed", "line"): s.version += 1
             elif t == "news": s.log.append("plan " + m["title"] if m.get("calendar") else "news " + m["title"]); s.version += 1
             elif t == "withMic": s.put(dict(t="answer", id=m["id"], a="1"))
-            elif t == "confirm": s.log.append("confirm " + m["why"]); s.put(dict(t="answer", id=m["id"], a="hunter22", b="Not confirmed, so nothing was done." if s.refuse else ""))
+            elif t == "confirm": s.log.append("confirm " + (m["detail"] or m["why"])); s.put(dict(t="answer", id=m["id"], a="hunter22", b="Not confirmed, so nothing was done." if s.refuse else ""))
             elif t == "engine": s.owner = m["who"]; s.todo.put("Vvault.run(%s)" % ",".join(json.dumps(m[k]) for k in ("id", "op", "args", "phrase")))
             elif t == "push": s.todo.put("M" + m["script"])
             elif t == "play": pass
@@ -33,6 +33,14 @@ class Peer:
         if m == "#air": l, s.radio = s.radio, []; return "".join(x + "\n" for x in l)
         if m == "#radio": s.put(dict(t="radio", a=a)); return ""
         if m == "#online": s.put(dict(t="online", a=a)); return ""
+        if m == "tune": return json.dumps({"data": base64.b64encode(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../assets/ui", a + ".wav"), "rb").read()).decode()})
+        if m == "lock": s.log.append("lock " + a); return json.dumps({"on": False, "needed": False, "after": 5})
+        if m == "#lock": s.put(dict(t="lock", a=a)); return ""
+        if m == "#full":  # a folder where the temporary file should go makes every save fail
+            for d in [x for x in os.listdir(s.dir) if len(x) == 8] + ["."]:
+                for f in ("store.bin.tmp", "identities.txt.tmp"):
+                    p = os.path.join(s.dir, d, f); (os.makedirs(p, exist_ok=True) if a == "1" else os.path.isdir(p) and os.rmdir(p))
+            return ""
         if m == "#refuse": s.refuse = a == "1"; return ""
         if m == "#done": r, p = b.split("\1"); s.put(dict(t="engineDone", id=a, a=r, b=p)); return ""
         if m == "#http": u, body = b.split("\1", 1); r = s.ask(t="http", who=s.owner, m=a, a=u, b=body); return str(r["status"]) + "\1" + r["a"]

@@ -110,6 +110,13 @@ var Media = (function () {
       resume();
     }, function () { if (now === mine) now = null; failed(); });
   }
+  /** A short sound of ours. A new one takes the place of the last. */
+  function chime(data) {
+    stop();
+    context();
+    var mine = now = { name: "chime", from: 0, playing: false };
+    ctx.decodeAudioData(unbase64(data), function (sound) { if (now === mine) { now.sound = sound; resume(); } }, function () { if (now === mine) now = null; });
+  }
   function watch(name, painter) { painters[name] = painter; return now && now.name === name ? view() : null; }
 
   // ---- recording ----
@@ -164,5 +171,5 @@ var Media = (function () {
     };
   }
 
-  return { store: store, photo: photo, face: face, play: play, stop: stop, watch: watch, recorder: recorder };
+  return { store: store, photo: photo, face: face, play: play, stop: stop, watch: watch, chime: chime, recorder: recorder };
 })();
