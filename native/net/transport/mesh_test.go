@@ -329,3 +329,106 @@ func TestMeshImpostor(t *testing.T) {
 		t.Fatal("connected to an impostor")
 	}
 }
+
+// Forty strangers in a row: far beyond any limit there used to be.
+func TestMeshFar(t *testing.T) {
+	line := []*phone{newPhone(t, "Ann")}
+	for i := range 40 {
+		s := newPhone(t, fmt.Sprint("stranger", i))
+		s.know()
+		line = append(line, s)
+	}
+	b := newPhone(t, "Ben")
+	line = append(line, b)
+	a := line[0]
+	a.know(b)
+	b.know(a)
+	for i := range len(line) - 1 {
+		join(line[i], line[i+1], 180, .002)
+	}
+	talk(t, a, b, 6000)
+	a.mu.Lock()
+	hops := a.near[b.fp]
+	a.mu.Unlock()
+	if hops != 41 {
+		t.Error("expected 41 hops, not", hops)
+	}
+	for _, s := range line[1:41] {
+		s.mu.Lock()
+		if len(s.up) > 0 || len(s.got) > 0 || len(s.near) > 0 || bytes.Contains(s.saw.Bytes(), a.fp[:8]) || bytes.Contains(s.saw.Bytes(), b.fp[:8]) {
+			t.Error("a stranger learned something")
+		}
+		s.mu.Unlock()
+	}
+}
+
+// With no limit to the hops, a ring of rings must still fall silent: every device passes each packet on once.
+func TestMeshNoLoops(t *testing.T) {
+	var all []*phone
+	for i := range 12 {
+		p := newPhone(t, fmt.Sprint("p", i))
+		p.know()
+		all = append(all, p)
+	}
+	for i := range all {
+		join(all[i], all[(i+1)%12], 180, 0)
+		join(all[i], all[(i+3)%12], 180, 0)
+	}
+	x := newPhone(t, "x") // someone who throws one packet in
+	x.know()
+	join(x, all[0], 180, 0)
+	time.Sleep(3 * time.Second) // greetings
+	packet := make([]byte, meshHeader+100)
+	rand.Read(packet)
+	packet[0], packet[1], packet[2] = meshVersion, pktStream, 255
+	x.mu.Lock()
+	for _, f := range x.wire {
+		f(append([]byte{fragFirst | fragLast}, packet...))
+	}
+	x.mu.Unlock()
+	time.Sleep(4 * time.Second)
+	for _, p := range all { // once over each of its links, except where it came from
+		p.mu.Lock()
+		if n := bytes.Count(p.saw.Bytes(), packet[3:11]); n < 1 || n > len(p.wire)-1 {
+			t.Errorf("%s sent the same packet %d times over %d links", p.name, n, len(p.wire))
+		}
+		p.mu.Unlock()
+	}
+}
+
+func TestMeshLimits(t *testing.T) {
+	m := &mesh{links: map[uint32]*link{}, routes: map[addr]route{}, seen: map[addr]bool{}, now: time.Now}
+	m.turned = m.now()
+	if m.pace() != announceSlow {
+		t.Error("a small network should not slow down")
+	}
+	id := func(i int) (a addr) { binary.BigEndian.PutUint64(a[:], uint64(i)); return }
+	for i := range 10000 {
+		m.routes[id(i)] = route{}
+	}
+	if p := m.pace(); p != 200*time.Second {
+		t.Error("ten thousand devices should announce every 200 s, not", p)
+	}
+	for i := range 3 * rememberMax {
+		if !m.remember(id(i)) || i > 1000 && m.remember(id(i-1000)) {
+			t.Fatal("forgot or invented a packet at", i)
+		}
+	}
+	if len(m.seen)+len(m.older) > 2*rememberMax {
+		t.Error("remembers too much")
+	}
+	// Announcements alone never use up what is kept for messages, and one neighbour not what is kept for the rest.
+	l, o := &link{id: 1}, &link{id: 2}
+	m.links[1], m.links[2] = l, o
+	now := time.Now()
+	for m.afford(l, pktAnnounce, 100, now) {
+	}
+	if !m.afford(l, pktStream, 400, now) {
+		t.Error("announcements left no room")
+	}
+	for m.afford(l, pktStream, 400, now) {
+	}
+	if !m.afford(o, pktStream, 400, now) {
+		t.Error("one neighbour used up everything")
+	}
+}

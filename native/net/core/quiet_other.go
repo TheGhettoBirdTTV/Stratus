@@ -4,4 +4,4 @@ package core
 
 import "os/exec"
 
-func quiet(*exec.Cmd) {}
+func quietly(*exec.Cmd) {}

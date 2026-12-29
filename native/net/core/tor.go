@@ -236,7 +236,7 @@ func torProgram(exe string) func(string) (io.ReadCloser, func(), error) {
 		if libs, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), "libevent*.so*")); runtime.GOOS == "linux" && len(libs) > 0 {
 			c.Env = append(c.Env, "LD_LIBRARY_PATH="+filepath.Dir(exe)) // the Tor Project's build brings its own
 		}
-		quiet(c)
+		quietly(c)
 		out, err := c.StdoutPipe()
 		if err != nil {
 			return nil, nil, err

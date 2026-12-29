@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish on the Releases page, such as 0.9.2. Leave empty to only build and test.
+        description: Version to publish on the Releases page, such as 0.10.0. Leave empty to only build and test.
         default: ''
 concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
 permissions:
@@ -83,7 +83,7 @@ jobs:
           else
             A="$PWD/dist/mac-universal/Strata.app"; APP="$A/Contents/MacOS/Strata"
             codesign --verify --deep "$A"
-            for f in "$APP" "$A"/Contents/Resources/bin/{strata-core,strata-ble,tor/tor}; do lipo "$f" -verify_arch arm64 x86_64; done
+            for f in "$APP" "$A"/Contents/Resources/bin/{strata-core,strata-ble,tor/tor,speech/sherpa-onnx.node}; do lipo "$f" -verify_arch arm64 x86_64; done
           fi
           node test-hardened.mjs "$APP"
         timeout-minutes: 10
@@ -100,7 +100,8 @@ jobs:
           fi
           node test-lock.mjs shots
           node test.mjs shots || node test.mjs shots
-        timeout-minutes: 30
+          node test-ai.mjs shots || node test-ai.mjs shots
+        timeout-minutes: 45
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with: { name: 'desktop-${{ matrix.name }}', path: "desktop/dist/*.dmg\ndesktop/dist/*.exe\ndesktop/shots" }
@@ -142,7 +143,7 @@ jobs:
         with: { go-version-file: native/net/go.mod, cache: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with: { node-version: 22 }
-      - run: sudo apt-get update -q && sudo apt-get install -yq xvfb xdotool gnome-keyring dbus-x11 desktop-file-utils tor bluez bluez-test-tools
+      - run: sudo apt-get update -q && sudo apt-get install -yq xvfb xdotool gnome-keyring dbus-x11 desktop-file-utils tor bluez bluez-test-tools espeak-ng
       - run: cd desktop/ble/linux && go vet . && go mod verify
       - run: ci/desktop-parts.sh linux-${{ matrix.arch }}
       - run: cd desktop && npm ci && node node_modules/electron/install.js && npx electron-builder --publish never --linux --${{ matrix.arch }} -c.linux.artifactName='${{ matrix.file }}.${ext}' && ../ci/testable.sh --linux --${{ matrix.arch }}
@@ -159,8 +160,8 @@ jobs:
           xvfb-run -a ../ci/keyring.sh node test-linux.mjs shots
           xvfb-run -a ../ci/keyring.sh node test-lock.mjs shots
       - name: Run two copies against each other over the real Tor network
-        run: cd desktop && export APP=/opt/Strata/strata && (xvfb-run -a ../ci/keyring.sh node test.mjs shots || xvfb-run -a ../ci/keyring.sh node test.mjs shots)
-        timeout-minutes: 25
+        run: cd desktop && export APP=/opt/Strata/strata && (xvfb-run -a ../ci/keyring.sh node test.mjs shots || xvfb-run -a ../ci/keyring.sh node test.mjs shots) && (xvfb-run -a ../ci/keyring.sh node test-ai.mjs shots || xvfb-run -a ../ci/keyring.sh node test-ai.mjs shots)
+        timeout-minutes: 40
       - name: Try the AppImage, without the installed app
         run: |
           sudo apt-get remove -yq strata; sudo rm -rf /opt/Strata; cd desktop
@@ -171,7 +172,7 @@ jobs:
         if: matrix.arch == 'x64'
         run: |
           for i in ubuntu:22.04 debian:12; do
-            docker run --rm -v "$PWD/desktop/dist:/d:ro" $i bash -ec 'apt-get update -q >/dev/null; apt-get install -yq /d/Strata-linux.deb >/dev/null 2>&1; cd /opt/Strata; for f in strata resources/bin/tor/tor; do ! LD_LIBRARY_PATH=resources/bin/tor ldd $f | grep "not found"; done; LD_LIBRARY_PATH=resources/bin/tor resources/bin/tor/tor --version | head -1; echo off | resources/bin/strata-ble; apt-get install -yq xvfb >/dev/null 2>&1; c=0; timeout 20 xvfb-run -a ./strata --no-sandbox >/tmp/said 2>&1 || c=$?; [ $c = 124 ] || { cat /tmp/said; exit 1; }; echo "it opens and stays open"'
+            docker run --rm -v "$PWD/desktop/dist:/d:ro" $i bash -ec 'apt-get update -q >/dev/null; apt-get install -yq /d/Strata-linux.deb >/dev/null 2>&1; cd /opt/Strata; for f in strata resources/bin/tor/tor resources/bin/speech/sherpa-onnx.node; do ! LD_LIBRARY_PATH=resources/bin/tor:resources/bin/speech ldd $f | grep "not found"; done; LD_LIBRARY_PATH=resources/bin/tor resources/bin/tor/tor --version | head -1; echo off | resources/bin/strata-ble; apt-get install -yq xvfb >/dev/null 2>&1; c=0; timeout 20 xvfb-run -a ./strata --no-sandbox >/tmp/said 2>&1 || c=$?; [ $c = 124 ] || { cat /tmp/said; exit 1; }; echo "it opens and stays open"'
           done
       - name: Bluetooth between two virtual adapters, through the real BlueZ and kernel
         if: matrix.arch == 'x64'

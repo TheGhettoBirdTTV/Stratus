@@ -221,15 +221,15 @@
       }
     };
   }
-  /** What the Bluetooth backup is doing, in a few words. */
+  /** What the Bluetooth network is doing, in a few words. */
   function blueState() {
     var b = state.bluetooth;
-    return !b.on ? "Off" : b.state === "off" ? "Bluetooth is switched off on this " + here() : b.state === "denied" ? "Strata is not allowed to use Bluetooth" : b.state === "none" ? "This " + here() + " cannot do it" : b.state === "on" ? "On" : "Starting";
+    return b.state === "off" ? "Bluetooth is switched off on this " + here() : b.state === "denied" ? "Strata is not allowed to use Bluetooth" : b.state === "none" ? "This " + here() + " cannot do it" : b.state === "on" ? "On" : "Starting";
   }
   function offline() {
-    var b = state.bluetooth, fine = b.on && b.state === "on";
-    var text = fine ? b.near ? "Using Bluetooth. " + (b.near === 1 ? "1 person you know is" : b.near + " people you know are") + " within reach." : "Using Bluetooth. Looking for people you know." : !b.on ? "The Bluetooth backup is off." : blueState() + ".";
-    return h("div", { cls: "offline" }, icon("blue"), h("div", { cls: "grow" }, h("b", {}, "No internet"), h("div", { cls: "small" }, text)), !b.on || b.state === "denied" || b.state === "off" ? btn(b.state === "denied" ? "Allow" : "Turn on", function () { api("set", "bluetooth", ""); load(); }, "slim") : null);
+    var b = state.bluetooth, fine = b.state === "on";
+    var text = fine ? b.near ? "Using Bluetooth. " + (b.near === 1 ? "1 person you know is" : b.near + " people you know are") + " within reach." : "Using Bluetooth. Looking for people you know." : blueState() + ".";
+    return h("div", { cls: "offline" }, icon("blue"), h("div", { cls: "grow" }, h("b", {}, "No internet"), h("div", { cls: "small" }, text)), b.state === "denied" || b.state === "off" ? btn(b.state === "denied" ? "Allow" : "Turn on", function () { api("set", "bluetooth", ""); load(); }, "slim") : null);
   }
   /** People and groups, including those whose chat was deleted. */
   function everyone() {
@@ -260,7 +260,7 @@
   function askRemove(id, name, group, admin, out) {
     if (group) {
       var verb = out ? "Delete chat" : "Leave group";
-      sheet(h("h2", {}, out ? "Delete this chat?" : "Leave " + name + "?"), h("p", { cls: "dim" }, (out ? "It is removed from this " + here() + "." : "This also deletes the chat from this " + here() + ".") + (admin ? " Whoever has been in the group longest becomes the admin. You can choose someone yourself first, under Manage." : "")),
+      sheet(h("h2", {}, out ? "Delete this chat?" : "Leave " + name + "?"), h("p", { cls: "dim" }, (out ? "It is removed from this " + here() + "." : "This also deletes the chat from this " + here() + ".") + (admin ? " You own this group. When you leave, one of its admins becomes the owner, or whoever has been in it longest. You can choose someone yourself first, under Manage." : "")),
         btn(verb, function () { closeSheet(); api("remove", id); load(); home(); }, "stop wide"), btn("Cancel", closeSheet, "wide"));
       return;
     }
@@ -271,12 +271,17 @@
       shared.length ? h("p", { cls: "dim" }, "You are both in " + shared.map(function (c) { return c.name; }).join(" and ") + ". There you still see each other's messages. To stop that, leave the group" + (shared.some(function (c) { return c.admin; }) ? " or remove them from it." : ".")) : null,
       row, btn("Block and delete", function () { closeSheet(); api("remove", id, fresh ? "fresh" : ""); load(); home(); }, "stop wide"), btn("Cancel", closeSheet, "wide"));
   }
-  function memberSheet(id, group, m) {
-    sheet(face(m.fp, false, m.pic), h("h2", {}, m.name), btn("Make admin", function () {
-      sheet(h("h2", {}, "Make " + m.name + " the admin?"), h("p", { cls: "dim" }, "There is one admin. You stay in the group but can no longer add or remove people."), btn("Make admin", function () { closeSheet(); attempt(function () { api("groupAdmin", id, m.fp); }); load(); }, "main wide"), btn("Cancel", closeSheet, "wide"));
-    }, "wide"), btn("Remove from group", function () {
-      sheet(h("h2", {}, "Remove " + m.name + "?"), h("p", { cls: "dim" }, "They see that they were removed, keep what they already received, and get nothing said in " + group + " from now on."), btn("Remove", function () { closeSheet(); attempt(function () { api("groupRemove", id, m.fp); }); load(); }, "stop wide"), btn("Cancel", closeSheet, "wide"));
-    }, "wide"), btn("Cancel", closeSheet, "wide"));
+  function memberSheet(id, group, m, owner) {
+    function ask(title, text, verb, method, cls) {
+      return function () {
+        sheet(h("h2", {}, title), h("p", { cls: "dim" }, text), btn(verb, function () { closeSheet(); attempt(function () { api(method, id, m.fp); }); load(); }, cls), btn("Cancel", closeSheet, "wide"));
+      };
+    }
+    sheet(face(m.fp, false, m.pic), h("h2", {}, m.name),
+      !owner ? null : m.admin ? btn("Remove as admin", ask("Remove " + m.name + " as admin?", "They stay in the group, but can no longer add or remove people or give it tasks.", "Remove as admin", "groupMember", "main wide"), "wide")
+        : btn("Make admin", ask("Make " + m.name + " an admin?", "Admins can add and remove people, and give the group tasks. Only you can appoint or remove admins.", "Make admin", "groupAdmin", "main wide"), "wide"),
+      owner ? btn("Make owner", ask("Hand " + group + " over to " + m.name + "?", "The owner decides who the admins are. You stay an admin, and only " + m.name + " can give this back.", "Make owner", "groupOwner", "main wide"), "wide") : null,
+      btn("Remove from group", ask("Remove " + m.name + "?", "They see that they were removed, keep what they already received, and get nothing said in " + group + " from now on.", "Remove", "groupRemove", "stop wide"), "wide"), btn("Cancel", closeSheet, "wide"));
   }
 
   // ---- identities ----
@@ -335,7 +340,7 @@
       [planned, box, write].forEach(function (e) { e.style.display = "none"; });
       fill(who, face(id, true, c.pic), h("div", {}, h("div", { cls: "name" }, c.name), h("div", { cls: "small dim" }, "Invitation")));
       el.appendChild(asked = h("div", { cls: "scroll pad" }, h("p", { cls: "lead" }, c.by + " invites you to this group."), h("div", { cls: "block" }, h("h2", {}, "Who is in it"), c.members.filter(function (m) { return !m.me; }).map(function (m) {
-        return h("div", { cls: "item" }, face(m.fp, false, m.pic), h("div", { cls: "grow" }, m.name, m.admin ? h("div", { cls: "small dim" }, "Admin") : m.known ? null : h("div", { cls: "small dim" }, "Not one of your contacts")));
+        return h("div", { cls: "item" }, face(m.fp, false, m.pic), h("div", { cls: "grow" }, m.name, m.owner || m.admin ? h("div", { cls: "small dim" }, m.owner ? "Owner" : "Admin") : m.known ? null : h("div", { cls: "small dim" }, "Not one of your contacts")));
       })), h("p", { cls: "dim small" }, "If you join, all of them can write to you here, call the group and see when you are connected. Photos from people you do not know wait until you tap them. You can leave at any time."),
         h("div", { cls: "block stackup" }, btn("Join group", function () { api("join", id); sig = ""; load(); }, "main wide"), btn("Decline", function () { decline(c); }, "wide"))));
     }
@@ -578,22 +583,23 @@
       el: el, update: function () {
         var c;
         try { c = api("chat", id); } catch (e) { return; }
-        var s = JSON.stringify([c.members, c.verified, c.accepted, c.name, c.pic, c.out, c.admin]);
+        var s = JSON.stringify([c.members, c.verified, c.accepted, c.name, c.pic, c.out, c.admin, c.owner, state.ai && api("ai").chats[id]]);
         if (s === sig) return;
         sig = s;
         var kids = [h("div", { cls: "big" }, stone(id, c.group, c.pic)), h("h1", { cls: "center" }, c.name)];
-        if (c.group && !c.out) kids.push(h("div", { cls: "block" }, c.members.map(function (m) {
-          var act = c.admin && !m.me;
-          return h(act ? "button" : "div", { cls: "item", on: function () { if (act) memberSheet(id, c.name, m); } }, face(m.fp, false, m.pic), h("div", { cls: "grow" }, m.name + (m.me ? " (you)" : ""), m.admin ? h("div", { cls: "small dim" }, "Admin") : null), act ? h("span", { cls: "dim small" }, "Manage") : null);
-        }), c.admin ? btn("Add people", function () { push(newGroup(id, c)); }, "wide", "plus") : h("p", { cls: "dim small" }, "The admin can add and remove people. You can leave at any time.")));
+        if (c.group && !c.out) kids.push(h("div", { cls: "block" }, h("p", { cls: "dim small" }, c.members.length === 1 ? "Only you" : c.members.length + " people"), c.members.slice().sort(function (a, b) { return (b.owner ? 2 : b.admin ? 1 : 0) - (a.owner ? 2 : a.admin ? 1 : 0); }).map(function (m) {
+          var act = !m.me && (c.owner || c.admin && !m.admin);
+          return h(act ? "button" : "div", { cls: "item", on: function () { if (act) memberSheet(id, c.name, m, c.owner); } }, face(m.fp, false, m.pic), h("div", { cls: "grow" }, m.name + (m.me ? " (you)" : ""), m.owner || m.admin ? h("div", { cls: "small dim" }, m.owner ? "Owner" : "Admin") : null), act ? h("span", { cls: "dim small" }, "Manage") : null);
+        }), c.admin ? btn("Add people", function () { push(newGroup(id, c)); }, "wide", "plus") : h("p", { cls: "dim small" }, "The admins can add and remove people. You can leave at any time.")));
         if (!c.out && (c.group || c.accepted)) kids.splice(2, 0, btn(c.group ? "Tasks and meetings" : "Meetings", function () { push(P.board(id)); }, "wide", "calendar"));
         if (c.group && !c.out) { /* shown above */ } else if (c.group) kids.push(h("p", { cls: "dim center" }, "You are no longer in this group."));
         else {
           var row = h("button", { cls: "item" + (c.verified ? " on" : ""), role: "checkbox", "aria-checked": String(c.verified), on: function () { api("verify", id, c.verified ? 0 : 1); load(); } }, h("div", { cls: "grow" }, "Our codes match"), h("span", { cls: "tick" }, icon("tick")));
           kids.push(h("div", { cls: "block" }, h("h2", {}, "Safety code"), h("p", { cls: "dim small" }, "Compare it with the code in " + c.name + "'s own profile, in person or on a call where you know their voice. Do not compare it over the same chat that carried the invite: whoever could swap the invite could swap the code too. If the codes match, nobody did."), digits(id), row));
         }
+        if (state.ai && !c.out && !c.by) kids.push(h("div", { cls: "block" }, h("h2", {}, "AI assistant"), h("button", { cls: "item", on: function () { maySheet(id, c.name, api("ai").chats[id], load); } }, h("div", { cls: "grow" }, mayText(api("ai").chats[id])), icon("next"))));
         kids.push(h("div", { cls: "block stackup" }, btn("Delete chat", function () { if (c.out) askRemove(id, c.name, true, false, true); else askDelete(id, c.name, c.group); }, "wide", "bin"),
-          c.out ? null : btn(c.group ? "Leave group" : "Block and delete", function () { askRemove(id, c.name, c.group, c.admin && c.members.length > 1); }, "wide")));
+          c.out ? null : btn(c.group ? "Leave group" : "Block and delete", function () { askRemove(id, c.name, c.group, c.owner && c.members.length > 1); }, "wide")));
         fill(body, kids);
       }
     };
@@ -707,8 +713,8 @@
 
   /** Makes a group, or adds people to the one given. */
   function newGroup(into, now) {
-    var have = {}, room = 15;
-    if (into) { now.members.forEach(function (m) { have[m.fp] = 1; }); room = 16 - now.members.length; }
+    var have = {}, room = 99;
+    if (into) { now.members.forEach(function (m) { have[m.fp] = 1; }); room = 100 - now.members.length; }
     var el = screen(), picked = {}, name = h("input", { cls: "field", placeholder: "Group name", maxLength: 40, autocomplete: "off", "aria-label": "Group name" });
     var go = into ? btn("Add to group", function () { attempt(function () { api("groupAdd", into, Object.keys(picked).join(",")); load(); pop(); }); }, "main wide") : btn("Create group", function () { attempt(function () { var id = api("group", name.value.trim(), Object.keys(picked).join(",")).id; load(); goChat(id); }); }, "main wide"), list = h("div", { cls: "block" });
     function check() { go.disabled = !into && !name.value.trim() || !Object.keys(picked).length; }
@@ -723,7 +729,7 @@
       }
       ready++;
       var row = h("button", { cls: "item", role: "checkbox", "aria-checked": "false", on: function () {
-        if (picked[c.id]) delete picked[c.id]; else if (Object.keys(picked).length < room) picked[c.id] = 1; else toast("A group can have 16 people at most");
+        if (picked[c.id]) delete picked[c.id]; else if (Object.keys(picked).length < room) picked[c.id] = 1; else toast("A group can have 100 people at most");
         row.classList.toggle("on", !!picked[c.id]); row.setAttribute("aria-checked", String(!!picked[c.id])); check();
       } }, face(c.id, false, c.pic), h("div", { cls: "grow" }, c.name), h("span", { cls: "tick" }, icon("tick")));
       add(list, row);
@@ -735,7 +741,7 @@
       return { el: el, update: function () {} };
     }
     check();
-    add(el, [top(into ? "Add people" : "New group"), h("div", { cls: "scroll pad" }, into ? null : name, list, h("p", { cls: "dim small" }, into ? "They see what is said from now on, not what came before. Everyone in a group can see each other's names." : "You will be the admin. You can add and remove people later.")), h("div", { cls: "foot" }, go)]);
+    add(el, [top(into ? "Add people" : "New group"), h("div", { cls: "scroll pad" }, into ? null : name, list, h("p", { cls: "dim small" }, into ? "They see what is said from now on, not what came before. Everyone in a group can see each other's names." : "The group will be yours. You can add and remove people later, and make others admins too.")), h("div", { cls: "foot" }, go)]);
     return { el: el, update: function () {} };
   }
 
@@ -799,6 +805,59 @@
     return h("section", { cls: "screen welcome lockup" }, h("div", { cls: "stone" }, h("img", { src: "geode-mark.svg", alt: "" })), h("div", { cls: "words" }, h("h1", {}, "Strata is locked"), h("p", { cls: "dim" }, "Messages still arrive. You see them when you unlock it."), btn("Unlock", function () { api("unlock"); }, "main wide")));
   }
 
+  // ---- the AI assistant (computers only): what it may see and do is decided by the core, never here ----
+  var MAY = [["", "No access"], ["read", "It can read"], ["reply", "It can read and reply"]];
+  function mayText(v) { return MAY.filter(function (m) { return m[0] === (v || ""); })[0][1]; }
+  function maySheet(id, name, now, then) {
+    sheet(h("h2", {}, "The AI assistant in " + name), MAY.map(function (m) {
+      return h("button", { cls: "item" + (m[0] === (now || "") ? " on" : ""), role: "radio", "aria-checked": String(m[0] === (now || "")), on: function () { closeSheet(); attempt(function () { api("ai", "chat", id + " " + m[0]); }); then(); } }, h("div", { cls: "grow" }, m[1]), h("span", { cls: "tick" }, icon("tick")));
+    }), h("p", { cls: "dim small" }, "What is said there then goes to the AI's company. People see [AI] in front of everything it writes."), btn("Cancel", closeSheet, "wide"));
+  }
+  function check(label, detail, on, f) {
+    return h("button", { cls: "item" + (on ? " on" : ""), role: "checkbox", "aria-checked": String(!!on), "aria-label": label, on: f }, h("div", { cls: "grow" }, label, detail ? h("div", { cls: "small dim" }, detail) : null), h("span", { cls: "tick" }, icon("tick")));
+  }
+  function assistant() {
+    var el = screen(), body = h("div", { cls: "scroll pad" }), sig = "", note = h("textarea", { cls: "field", rows: 4, maxLength: 4000, placeholder: "For example: I work until six on weekdays. Be friendly, and tell people I will call back.", "aria-label": "Notes for the assistant" }), links = api("aiConnect");
+    note.addEventListener("change", function () { attempt(function () { api("ai", "about", note.value); }); });
+    add(el, [top("AI assistant"), body]);
+    function change(k, v) { return function () { attempt(function () { api("ai", k, v); }); load(); update(); }; }
+    function join(who, name, yes) {
+      return function () {
+        var go = function () { closeSheet(); attempt(function () { links = api("aiConnect", who, yes ? "1" : ""); toast(yes ? "Connected. Restart " + name + " to see Strata there" : name + " no longer knows Strata"); }); sig = ""; update(); };
+        if (!yes) { go(); return; }
+        sheet(h("h2", {}, "Connect " + name + "?"), h("p", { cls: "dim" }, "This adds Strata to the list of tools in " + name + "'s own settings on this computer. " + name + " then sees the chats you choose here, and nothing else."), btn("Connect " + name, go, "main wide"), btn("Cancel", closeSheet, "wide"));
+      };
+    }
+    function update() {
+      var a = api("ai"), s = JSON.stringify([a, links, state.chats.map(function (c) { return [c.id, c.name, c.out, c.by]; })]);
+      if (s === sig) return;
+      if (!sig) note.value = a.about || "";
+      sig = s;
+      var chats = state.chats.filter(function (c) { return !c.out && !c.by && c.accepted !== false; });
+      fill(body, h("p", { cls: "dim" }, "Let Claude or ChatGPT read and answer the chats you choose, and take calls. It uses the account you already have with them."),
+        h("div", { cls: "block" }, check("AI assistant", a.on ? "On for " + state.name : "Off", a.on, change("on", a.on ? "" : "1"))),
+        !a.on ? null : [
+          h("div", { cls: "block" }, h("h2", {}, "Chats it may see"), chats.length ? chats.map(function (c) {
+            return h("button", { cls: "item", on: function () { maySheet(c.id, c.name, a.chats[c.id], function () { load(); update(); }); } }, face(c.id, c.group, c.pic), h("div", { cls: "grow" }, c.name, h("div", { cls: "small dim" }, mayText(a.chats[c.id]))), icon("next"));
+          }) : h("p", { cls: "dim small" }, "You have no chats yet.")),
+          h("div", { cls: "block" }, h("h2", {}, "Answer by itself"), h("p", { cls: "dim small" }, "While Strata runs, also with its window closed, it answers in the chats where it can reply. In a group it only speaks when someone writes @ai or @" + state.name + "."),
+            [["", "Nobody", ""], ["claude", "Claude", "Needs Claude Code on this computer, signed in"], ["chatgpt", "ChatGPT", "Needs Codex on this computer, signed in with ChatGPT"]].map(function (e) {
+              return h("button", { cls: "item" + (a.engine === e[0] ? " on" : ""), role: "radio", "aria-checked": String(a.engine === e[0]), on: change("engine", e[0]) }, h("div", { cls: "grow" }, e[1], e[2] ? h("div", { cls: "small dim" }, e[2]) : null), h("span", { cls: "tick" }, icon("tick")));
+            }), a.problem ? h("p", { cls: "small", role: "alert" }, a.problem) : null,
+            check("Take calls too", "It picks up after a few seconds if you do not, says that it is an AI, and talks. It understands English.", a.calls, change("calls", a.calls ? "" : "1"))),
+          h("div", { cls: "block" }, h("h2", {}, "Notes for the assistant"), note, h("p", { cls: "dim small" }, "It reads these before every answer. Do not write anything here that nobody may learn.")),
+          h("div", { cls: "block stackup" }, h("h2", {}, "Use it from their apps"), h("p", { cls: "dim small" }, "Ask Claude or ChatGPT about your chats, or tell it to wait for messages and calls and handle them. " + (a.clients ? a.clients + (a.clients === 1 ? " app is" : " apps are") + " connected now." : "")),
+            [["claude", "Claude"], ["chatgpt", "ChatGPT"]].map(function (w) { return btn((links[w[0]] ? "Disconnect " : "Connect ") + w[1], join(w[0], w[1], !links[w[0]]), links[w[0]] ? "wide" : "main wide"); }),
+            links.command ? btn("Copy the command for another app", function () { api("copy", links.command); toast("Copied"); }, "wide") : null)],
+        h("p", { cls: "dim small" }, "Strata itself stays as private as before. But what the assistant reads or hears leaves your computer, as text, for the company behind it, and its rules apply. The others in a chat did not choose that, so everything it writes starts with [AI], and it introduces itself in calls. Someone could try to trick it into saying what it knows: it sees only the chats you chose and your notes, and Strata gives it no way into your files."));
+    }
+    return { el: el, update: update, close: function () { if (document.activeElement === note) note.blur(); } };
+  }
+  function assistantBlock() {
+    if (!on("desktop")) return null;
+    return h("div", { cls: "block" }, h("h2", {}, "AI assistant"), h("button", { cls: "item", on: function () { push(assistant()); } }, h("div", { cls: "grow" }, state.ai ? "On" : "Off", h("div", { cls: "small dim" }, "Claude or ChatGPT, in chats you choose")), icon("next")));
+  }
+
   function settings() {
     var el = screen(), body = h("div", { cls: "scroll pad" }), sig = "";
     add(el, [top(""), body]);
@@ -809,7 +868,7 @@
     }
     return {
       el: el, update: function () {
-        var s = JSON.stringify([state.pic, state.name, state.look, state.icon, state.ready, state.tor, state.identities.length, state.internet, state.bluetooth, state.tone, state.ring, on("desktop") ? api("lock") : 0]);
+        var s = JSON.stringify([state.pic, state.name, state.look, state.icon, state.ready, state.tor, state.identities.length, state.internet, state.bluetooth, state.tone, state.ring, state.ai, on("desktop") ? api("lock") : 0]);
         again = function () { sig = ""; load(); };
         if (s === sig) return;
         sig = s;
@@ -822,13 +881,15 @@
           h("div", { cls: "block" }, h("h2", {}, "App icon"), picks(MARKS, state.icon || "geode", "icon", function (n) { return h("img", { src: n + ".svg", alt: "" }); })),
           h("div", { cls: "block" }, h("h2", {}, "Sounds"), h("button", { cls: "item", on: function () { push(sounds()); } }, h("div", { cls: "grow" }, "Messages: " + tuneName("tone"), h("div", { cls: "small dim" }, "Calls: " + tuneName("ring"))), icon("next"))),
           lockBlock(),
+          assistantBlock(),
           h("div", { cls: "block" }, h("h2", {}, "Your safety code"), h("p", { cls: "dim small" }, "Read this to a friend in person, or on a call where they know your voice, so they can check it is really you."), digits(state.fp)),
           h("div", { cls: "block" }, h("h2", {}, "Your invite"), h("p", { cls: "dim small" }, "If your invite reached the wrong people, make a new one. The old one stops working and your contacts stay."),
             btn("Make a new invite", function () { newInvite(); }, "wide")),
-          h("div", { cls: "block" }, h("h2", {}, "Bluetooth backup"), h("button", { cls: "item" + (state.bluetooth.on ? " on" : ""), role: "checkbox", "aria-checked": String(state.bluetooth.on), "aria-label": "Bluetooth backup", on: function () { api("set", "bluetooth", state.bluetooth.on ? "off" : ""); load(); } },
-            h("div", { cls: "grow" }, blueState(), state.bluetooth.on && state.bluetooth.near ? h("div", { cls: "small dim" }, state.bluetooth.near + (state.bluetooth.near === 1 ? " person" : " people") + " you know within reach") : null), h("span", { cls: "tick" }, icon("tick"))),
-            state.bluetooth.on && (state.bluetooth.state === "denied" || state.bluetooth.state === "off") ? btn(state.bluetooth.state === "off" ? "Turn Bluetooth on" : "Allow Bluetooth", function () { api("set", "bluetooth", ""); load(); }, "wide") : null,
-            h("p", { cls: "dim small" }, "Your messages use it only when there is no internet. The rest of the time this " + here() + " helps carry other people's, sealed so that it cannot read them or tell who they are for. It takes some battery. Calls and files over 1 MB wait for the internet.")),
+          h("div", { cls: "block" }, h("h2", {}, "Bluetooth network"), h("div", { cls: "item" },
+            h("div", { cls: "grow" }, blueState(), state.bluetooth.near ? h("div", { cls: "small dim" }, state.bluetooth.near + (state.bluetooth.near === 1 ? " person" : " people") + " you know within reach") : null)),
+            state.bluetooth.state === "denied" || state.bluetooth.state === "off" ? btn(state.bluetooth.state === "off" ? "Turn Bluetooth on" : "Allow Bluetooth", function () { api("set", "bluetooth", ""); load(); }, "wide") : null,
+            h("p", { cls: "dim small" }, "Every " + (on("desktop") ? "computer and phone" : "phone and computer") + " with Strata helps carry messages for everyone, so there is a network even when the internet is gone. A message can cross any number of them, as long as they form a chain at that moment. This " + here() + " cannot read what it carries, or tell who it is for. Only the person it was sent to can open it."),
+            h("p", { cls: "dim small" }, "Your own messages go this way only when there is no internet. It takes some battery. Calls and files over 1 MB wait for the internet. Someone nearby can notice that a device here runs Strata, though not whose: where that is a danger, switch off Bluetooth on this " + here() + " itself.")),
           h("div", { cls: "block" }, h("h2", {}, "How private is this?"), h("p", { cls: "dim small" }, "What you say is encrypted between your devices and travels through the Tor network, so the people you talk to do not see your IP address. That adds a short delay to calls. Tor makes you hard to trace, not impossible: someone who can watch large parts of the internet, or this " + here() + " itself, may still learn who talks to whom. " +
             (state.ready ? "You are connected now." : "Connecting now: " + state.tor + "%.")),
             h("p", { cls: "dim small" }, "Strata has not been checked by independent security experts yet. Do not rely on it where your safety or a lot of money depends on it.")),
@@ -865,7 +926,7 @@
         if (state.locked || c.ringing) hide.remove(); else el.appendChild(hide);
         el.classList.toggle("waiting", !c.connected);
         time = h("p", { cls: "dim" }, c.ringing ? (c.group ? "Group call" : "Wants to talk") + (c.as ? " to " + c.as : "") : c.connected ? "" : "Calling");
-        fill(label, h("h1", {}, c.name), time, c.as && !c.ringing ? h("p", { cls: "dim small" }, "You are " + c.as) : null);
+        fill(label, h("h1", {}, c.name), time, c.as && !c.ringing ? h("p", { cls: "dim small" }, "You are " + c.as) : null, c.robot && c.connected ? h("p", { cls: "dim small" }, "Your AI assistant is on the phone. You are not heard.") : null);
         tick();
         var who = c.group && c.joined.length ? c.joined : null;
         paths = {};
@@ -876,9 +937,9 @@
           return h("div", { cls: "stone" + (c.connected && !p.online ? " away" : "") }, x, who && p.name);
         }));
         if (c.ringing) fill(keys, key(hangIcon(), "Decline", function () { api("hangup"); }, "stop"), h("div", { cls: "key" }), key(icon("phone"), "Answer", function () { api("answer"); }, "main"));
-        else fill(keys, c.connected && key(icon(c.muted ? "micoff" : "mic"), c.muted ? "Muted" : "Mute", function () { api("mute", c.muted ? 0 : 1); load(); }, c.muted ? "on" : ""),
+        else fill(keys, c.robot ? c.connected && key(icon("phone"), "Take over", function () { api("ai", "takeOver"); }, "main") : c.connected && key(icon(c.muted ? "micoff" : "mic"), c.muted ? "Muted" : "Mute", function () { api("mute", c.muted ? 0 : 1); load(); }, c.muted ? "on" : ""),
           key(hangIcon(), "Hang up", function () { api("hangup"); }, "stop"),
-          c.connected && key(icon("speaker"), "Speaker", function () { api("speaker", c.speaker ? 0 : 1); load(); }, c.speaker ? "on" : ""));
+          c.connected && !c.robot && key(icon("speaker"), "Speaker", function () { api("speaker", c.speaker ? 0 : 1); load(); }, c.speaker ? "on" : ""));
       }
     };
   }

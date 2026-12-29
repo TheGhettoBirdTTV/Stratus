@@ -11,9 +11,15 @@ import (
 	"sync"
 
 	"strata/net/core"
+	"strata/net/mcp"
 )
 
 func main() {
+	// Started by Claude, ChatGPT or another program that speaks the Model Context Protocol, not by our own window.
+	if len(os.Args) == 3 && os.Args[1] == "mcp" {
+		mcp.Serve(os.Stdin, os.Stdout, os.Args[2])
+		return
+	}
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	line, err := in.ReadBytes('\n')
 	var s struct{ Dir, Master, Tor, TorConfig string }

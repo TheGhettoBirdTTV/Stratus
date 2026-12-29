@@ -27,7 +27,6 @@ type platform interface {
 	confirm(who *profile, why, detail string, fresh bool, done func(secret, problem string))
 	engine(who *profile, job, op, args, phrase string)
 	push(script string)
-	bluetooth()
 	radioState() string
 }
 
@@ -37,6 +36,7 @@ type api struct {
 	phone  platform
 	audio  *phoneAudio
 	device string
+	ai     *assistant
 
 	locked atomic.Bool // by a password for the app: only calls can be seen and answered
 
@@ -131,6 +131,13 @@ func (a *api) do(method, x, y string) (out obj) {
 		})
 		return nil
 	case "answer":
+		if p := a.p.onCall(); p != nil {
+			full := false
+			p.node.with(func() { full = p.node.callFull() })
+			if full {
+				fail("This call is full. Up to 16 people can talk at once.")
+			}
+		}
 		a.phone.withMic(func() {
 			if p := a.p.onCall(); p != nil {
 				p.node.with(p.node.answer)
@@ -146,17 +153,26 @@ func (a *api) do(method, x, y string) (out obj) {
 		a.p.switchTo(x)
 		return nil
 	case "newIdentity":
-		icon, blue, tone, ring, count := n.setting("icon"), n.setting("bluetooth"), n.setting("tone"), n.setting("ring"), len(a.p.all())
+		icon, tone, ring, count := n.setting("icon"), n.setting("tone"), n.setting("ring"), len(a.p.all())
 		p := a.p.add(x)
 		// A different look by default, so it is obvious who you are being.
 		p.node.with(func() {
 			p.node.set("look", looks[count%len(looks)])
 			p.node.set("icon", icon)
-			p.node.set("bluetooth", blue)
 			p.node.set("tone", tone)
 			p.node.set("ring", ring)
 		})
 		return nil
+	case "ai": // the AI assistant of the identity on screen: nothing to look, or what to change and to what
+		if a.device != "desktop" {
+			return nil
+		}
+		if x == "takeOver" {
+			a.phone.withMic(a.ai.takeOver)
+		} else if x != "" {
+			a.ai.set(n, x, y)
+		}
+		return a.ai.view(n)
 	case "erase":
 		a.p.erase(x)
 		return nil
@@ -188,11 +204,8 @@ func (a *api) do(method, x, y string) (out obj) {
 			return nil
 		}
 		if x == "bluetooth" {
-			for _, p := range a.p.all() {
-				must(p.node.with(func() { p.node.set(x, y) }))
-			}
-			a.phone.bluetooth()
-			if s := a.phone.radioState(); y == "" && (s == "denied" || s == "off") {
+			// There is no switch: everyone helps carry. This only asks the system to allow it.
+			if s := a.phone.radioState(); s == "denied" || s == "off" {
 				a.phone.tell("askBluetooth", obj{"state": s})
 			}
 			return nil
@@ -281,7 +294,11 @@ func (a *api) do(method, x, y string) (out obj) {
 		case "groupRemove":
 			n.removeFromGroup(x, y)
 		case "groupAdmin":
-			n.makeAdmin(x, y)
+			n.setAdmin(x, y, true)
+		case "groupMember":
+			n.setAdmin(x, y, false)
+		case "groupOwner":
+			n.makeOwner(x, y)
 		case "picture":
 			if x == "" {
 				n.setFace(nil)
@@ -536,7 +553,7 @@ func (a *api) state() obj {
 			muted := a.audio.muted
 			a.audio.mu.Unlock()
 			now = obj{"id": k.id, "chat": k.chat, "pic": n.faceOf(k.chat), "name": n.title(k.chat), "group": n.groups.has(k.chat), "ringing": k.ringing, "connected": k.connected,
-				"since": k.since, "joined": joined, "muted": muted, "speaker": a.phone.speaker(), "as": pick(len(everyone) > 1, n.name, "")}
+				"since": k.since, "joined": joined, "muted": muted, "speaker": a.phone.speaker(), "as": pick(len(everyone) > 1, n.name, ""), "robot": a.ai != nil && a.ai.onPhone()}
 		})
 	}
 	if a.locked.Load() { // the call itself, without pictures or which identity it is for
@@ -574,7 +591,7 @@ func (a *api) state() obj {
 			requests = append(requests, obj{"fp": c.FP, "name": c.Name})
 		}
 		out = obj{"locked": false, "device": a.device, "name": n.name, "fp": n.fp, "pic": n.face, "tor": n.torPercent, "ready": n.isReady(), "look": n.settings["look"], "tone": n.settings["tone"], "ring": n.settings["ring"], "wallet": n.settings["wallet"] != "",
-			"icon": n.settings["icon"], "internet": n.hasNetwork(), "unsaved": n.journal.problem, "bluetooth": obj{"on": n.settings["bluetooth"] != "off", "state": a.phone.radioState(), "near": len(n.near)}, "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now}
+			"icon": n.settings["icon"], "internet": n.hasNetwork(), "unsaved": n.journal.problem, "bluetooth": obj{"state": a.phone.radioState(), "near": len(n.near)}, "chats": chats, "requests": requests, "identities": people, "identity": cur.id, "call": now, "ai": n.aiSettings().On}
 	})
 	return out
 }
@@ -611,14 +628,14 @@ func (a *api) chat(n *Node, id string) obj {
 	if g != nil {
 		for _, f := range g.Members {
 			me := f == n.fp
-			members = append(members, obj{"fp": f, "pic": n.faceOf(f), "admin": f == g.Admin, "name": pick(me, n.name, n.title(f)), "me": me, "known": me || n.contacts.has(f) && n.contacts.get(f).Direct, "online": me || n.conn(f) != nil})
+			members = append(members, obj{"fp": f, "pic": n.faceOf(f), "admin": g.admin(f), "owner": f == g.Admin, "name": pick(me, n.name, n.title(f)), "me": me, "known": me || n.contacts.has(f) && n.contacts.get(f).Direct, "online": me || n.conn(f) != nil})
 		}
 	}
 	by := ""
 	if n.invited(id) {
 		by = n.title(n.settings["ask:"+id])
 	}
-	return obj{"id": id, "by": by, "pic": n.faceOf(id), "name": n.title(id), "group": g != nil, "out": g != nil && g.Out, "admin": g != nil && g.Admin == n.fp, "members": members,
+	return obj{"id": id, "by": by, "pic": n.faceOf(id), "name": n.title(id), "group": g != nil, "out": g != nil && g.Out, "admin": g != nil && !g.Out && g.admin(n.fp), "owner": g != nil && g.Admin == n.fp, "members": members,
 		"online": g == nil && n.conn(id) != nil, "nearby": n.isNearby(id), "accepted": c == nil || c.Accepted, "verified": c != nil && c.Verified, "plans": a.plans(n, id), "messages": messages}
 }
 

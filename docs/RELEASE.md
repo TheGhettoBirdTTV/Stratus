@@ -1,19 +1,14 @@
 Strata for Android, iPhone, Mac, Windows and Linux. All of them talk to each other.
 
-**New in 0.9.2**
+**New in 0.10**
 
-- **Real coins.** The wallet now holds real Bitcoin, Ethereum and Solana, which you put in yourself. Test coins are gone. Nobody independent has checked the wallet: keep only small amounts in it.
-- **Sounds:** eight for messages and eight ringtones to choose from.
-- **App lock** for Mac, Windows and Linux.
-- **You are asked before joining a group.**
-- **Strata for Linux,** with everything the other versions do.
-- **Security:** "delivered" now means stored, and a device that is full says so instead of losing messages. Over Bluetooth, a device shows who it is only to people who know it. Blocked people in a shared group no longer learn your new Bluetooth code. Idle connections cannot keep people out. Payments name the amount and address when you confirm them. Saved files are marked as coming from the internet. The desktop apps refuse debuggers and changed files.
+- **Groups of up to 100 people, with several admins.** The owner makes others admins, and they can add and remove people and give tasks. Two admins can act at the same moment without undoing each other.
+- **Bluetooth without a hop limit.** With no internet, messages pass through any number of nearby devices with Strata, and every device helps carry them, for friends and strangers alike. Nobody in between can read them. There is no longer a switch for this in Strata: to stop it, switch off Bluetooth on the device.
+- **An AI assistant, if you want one,** on Mac, Windows and Linux. Let Claude or ChatGPT read and answer chats you choose, and take calls, in the background too. It is off until you switch it on. What it reads goes to the company behind it, and everything it writes is marked `[AI]`. [How it works](https://github.com/TheGhettoBirdTTV/Stratus#ai-assistant)
 
-**Update everyone's Strata:** 0.9.2 does not talk Bluetooth with 0.9.0 and 0.9.1. Over the internet they work together.
+**Update everyone's Strata.** 0.10 does not talk Bluetooth with older versions, and older versions do not understand big groups or second admins. Messages and calls over the internet still work between them.
 
-**New in 0.9: Bluetooth backup.** With no internet, messages hop between nearby devices that run Strata, up to seven of them. It is on by default and every device helps carry other people's sealed messages. Calls and files over 1 MB still need the internet. Open 0.9 once while online, at both ends, so that your contacts can recognise each other later. Phones will ask for permission to use Bluetooth or find nearby devices.
-
-The radio code has not been tried on many real devices yet. Please try it before you count on it.
+The Bluetooth network is tested with up to 41 simulated devices in a row, not with a real crowd, and its radio code has not been tried on many real devices. Please try it before you count on it.
 
 | Your device | Download |
 |---|---|

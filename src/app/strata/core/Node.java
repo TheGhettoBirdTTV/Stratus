@@ -12,7 +12,11 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     static final byte MSG = 1, ACK = 2, GROUP = 3, CALL_INVITE = 4, CALL_ACCEPT = 5, CALL_LEAVE = 6, PAIR = 7, HELLO = 8,
             FILE = 9, GET = 10, PART = 11, GONE = 12, GOT = 13, GROUP_SET = 14, GROUP_LEFT = 15, FACE_ASK = 16, FACE = 17, PLAN = 18, MARK = 19;
     public static final int MAX_CHARS = 4000;
-    private static final int MAX_TEXT = 16000, MAX_MEMBERS = 16, HISTORY = 500, MAX_REQUESTS = 20;
+    /** Two admins can add people at the same moment. */
+    static final int MAX_LIST = 150;
+    /** No honest version is this far ahead of ours. */
+    private static final int MAX_LEAP = 1 << 20;
+    private static final int MAX_TEXT = 16000, MAX_MEMBERS = 100, MAX_IN_CALL = 16, MAX_DIALING = 24, HISTORY = 500, MAX_REQUESTS = 20;
     /** Files travel in pieces the receiver asks for, so a broken connection only costs the piece in flight. */
     public static final int PIECE = 32 * 1024, MAX_THUMB = 6 * 1024, MAX_FACE = PIECE;
     public static final long MAX_FILE = 100L << 20;
@@ -779,7 +783,8 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         Conn open = anyConn(c.fp);
         if (!internet() || open != null && !open.nearby) return;
         if (now) c.delay = 0; else if (t < c.nextDial) return;
-        if (!dialing.add(c.fp)) return;
+        // In a big group most people are away, and Tor copes badly with a hundred attempts at once.
+        if (dialing.size() >= (now ? 2 * MAX_DIALING : MAX_DIALING) || !dialing.add(c.fp)) return;
         net.dial(c.fp, c.onion);
     }
 
@@ -990,15 +995,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 callTouched = true;
             } else if (type == GROUP_LEFT) {
                 ack = true;
-                Group g = groups.get(Wire.str(in, 64));
-                if (g != null && !g.out && g.members.contains(from)) {
-                    note(g.id, title(from) + " left");
-                    dropMember(g, from);
-                    if (g.creator.equals(myFp)) publish(g);  // so that nobody puts them back from an older list
-                    pruneSoon();
-                    save();
-                    callTouched = true;
-                }
+                callTouched = goodbye(sender, in);
             } else if (type == PLAN || type == MARK) {
                 String[] out = new String[1];
                 ack = type == PLAN ? acceptPlan(sender, id, in, out) : acceptMark(sender, id, in, out);
@@ -1020,7 +1017,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                     }
                 }
             } else if (call != null && call.id.equals(id) && peers(call.chat).contains(from)) {
-                if (type == CALL_ACCEPT && call.joined.add(from)) {
+                if (type == CALL_ACCEPT && !callFull() && call.joined.add(from)) {
                     if (!call.ringing) { connected(); reply(from, signal(CALL_ACCEPT, id, "")); }
                     callTouched = true;
                 } else if (type == CALL_LEAVE) {
@@ -1045,15 +1042,15 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         return g != null && !g.out && g.members.contains(from.fp);
     }
 
-    /** Only a direct contact can put us in a group, and nobody can change one afterwards. */
+    /** Only a direct contact can put us in a group. */
     private boolean acceptGroup(Contact creator, String id, DataInputStream in) throws IOException {
         if (!creator.direct || !id.matches("g[0-9a-f]{32}")) return false;
         Group old = groups.get(id);
-        if (old != null) return old.creator.equals(creator.fp);
+        if (old != null) return true;  // later news got here first
         Group g = new Group();
         g.id = id; g.creator = creator.fp; g.name = clip(Wire.str(in, 256), 40);
         int n = in.readInt();
-        if (n < 2 || n > MAX_MEMBERS) return false;
+        if (n < 2 || n > MAX_LIST) return false;
         List<Contact> learned = new ArrayList<Contact>();
         for (int i = 0; i < n; i++) {
             Contact c = new Contact();
@@ -1144,8 +1141,14 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         return c;
     }
 
-    /** The admin's current list, sent to one person. */
-    private void sendGroup(final Group g, String to) {
+    // ---- who is in it ----
+    // The owner says who the admins are, and every admin can add and remove people. Each change to a person carries a
+    // version above all that its author knew of, and of two changes to the same person the later one counts. So lists are
+    // merged, not replaced: admins who act at the same moment do not undo each other, and everyone ends up with the same
+    // people in whatever order the news arrives. The same rules, step by step, are in native/net/core/groups.go.
+
+    private void sendGroup(final Group g, Collection<String> to) {
+        g.tidy();
         byte[] body = Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
             Wire.str(o, g.id); o.writeInt(g.version); Wire.str(o, g.name); Wire.str(o, g.creator);
             o.writeInt(g.members.size());
@@ -1153,21 +1156,45 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 Contact c = f.equals(myFp) ? self() : contacts.get(f);
                 Wire.put(o, c.key); Wire.str(o, c.name); Wire.str(o, c.onion);
             }
+            o.writeInt(g.proof.size());
+            for (Decision d : g.proof) d.write(o);
+            o.writeInt(g.marks.size());
+            for (Map.Entry<String, Integer> e : g.marks.entrySet()) { Wire.str(o, e.getKey()); o.writeInt(e.getValue()); }
+            o.writeInt(g.byes.size());
+            for (Bye b : g.byes) b.write(o);
         } });
-        sendReliable(to, "u" + Crypto.hex(Crypto.random(16)), reliableBody(GROUP_SET, body));
+        for (String f : to) if (contacts.containsKey(f)) sendReliable(f, "u" + Crypto.hex(Crypto.random(16)), reliableBody(GROUP_SET, body));
     }
 
-    private void publish(Group g, String... others) {
+    /** Sends our list to everyone in it, and to others it concerns. Changes are marked with g.version + 1 beforehand. */
+    private void publish(Group g, Collection<String> others) {
         g.version++;
         Set<String> to = new LinkedHashSet<String>(g.members);
-        to.addAll(Arrays.asList(others));
+        to.addAll(others);
         to.remove(myFp);
-        for (String f : to) if (contacts.containsKey(f)) sendGroup(g, f);
+        sendGroup(g, to);
     }
+    private void publish(Group g, String... others) { publish(g, Arrays.asList(others)); }
+
+    /** Makes and signs a decision. Only the owner's own device can. */
+    private void decide(Group g, String owner, Collection<String> admins) {
+        Decision d = new Decision();
+        d.version = g.version + 1; d.owner = owner; d.admins.addAll(admins); d.key = me.publicKey();
+        try { d.sig = me.signDigest(Crypto.sha256(d.text(g.id))); } catch (Exception e) { throw new IllegalStateException("That did not work. Try again."); }
+        g.take(d);
+    }
+
+    private static List<String> without(Collection<String> l, String s) { List<String> r = new ArrayList<String>(l); while (r.remove(s)) { } return r; }
 
     private Group mine(String id) {
         Group g = groups.get(id);
-        if (g == null || g.out || !g.creator.equals(myFp)) throw new IllegalArgumentException("Only the group's admin can do that.");
+        if (g == null || g.out || !g.admin(myFp)) throw new IllegalArgumentException("Only the group's admins can do that.");
+        return g;
+    }
+
+    private Group owned(String id) {
+        Group g = mine(id);
+        if (!g.creator.equals(myFp)) throw new IllegalArgumentException("Only the group's owner can do that.");
         return g;
     }
 
@@ -1185,7 +1212,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             if (added.isEmpty()) return;
             if (g.members.size() + added.size() > MAX_MEMBERS) throw new IllegalArgumentException("A group can have " + MAX_MEMBERS + " people at most.");
             g.members.addAll(added);
-            for (String f : added) note(id, "You added " + title(f));
+            for (String f : added) { g.marks.put(f, g.version + 1); note(id, "You added " + title(f)); }
             publish(g);
             for (String f : added) relayPlans(g, f);
             save();
@@ -1199,8 +1226,11 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             begin(); try {
             Group g = mine(id);
             if (fp.equals(myFp) || !g.members.contains(fp)) return;
+            if (g.admin(fp) && !g.creator.equals(myFp)) throw new IllegalArgumentException("Only the group's owner can remove another admin.");
             note(id, "You removed " + title(fp));
             dropMember(g, fp);
+            g.marks.put(fp, g.version + 1);
+            if (g.admins.contains(fp)) decide(g, myFp, without(g.admins, fp));
             publish(g, fp);
             save();
             done(); } finally { end(); }
@@ -1209,14 +1239,35 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         listener.callChanged();
     }
 
-    public void makeAdmin(String id, String fp) {
+    /** Makes someone an admin as well, or an ordinary member again. */
+    public void setAdmin(String id, String fp, boolean yes) {
         synchronized (this) {
             begin(); try {
-            Group g = mine(id);
+            Group g = owned(id);
+            if (fp.equals(myFp) || !g.members.contains(fp) || g.admins.contains(fp) == yes) return;
+            List<String> admins = without(g.admins, fp);
+            if (yes) admins.add(fp);
+            decide(g, myFp, admins);
+            note(id, title(fp) + (yes ? " is now an admin" : " is no longer an admin"));
+            publish(g);
+            // Their own tasks are refused from now on, so whatever they had not got round to delivering comes from us.
+            if (!yes) for (String f : without(g.members, myFp)) relayPlans(g, f);
+            save();
+            done(); } finally { end(); }
+        }
+        listener.changed();
+    }
+
+    /** Hands the group over. We stay an admin. */
+    public void makeOwner(String id, String fp) {
+        synchronized (this) {
+            begin(); try {
+            Group g = owned(id);
             if (fp.equals(myFp) || !g.members.contains(fp)) return;
-            g.creator = fp;
-            note(id, title(fp) + " is now the admin");
-            dropTasks(g, fp);
+            List<String> admins = without(g.admins, fp);
+            admins.add(myFp);
+            decide(g, fp, admins);
+            note(id, title(fp) + " is now the owner");
             publish(g);
             save();
             done(); } finally { end(); }
@@ -1237,99 +1288,326 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         if (call != null && call.chat.equals(g.id) && call.joined.contains(fp)) leftCall(fp);
     }
 
-    /** An admin who leaves passes the role to whoever has been there longest. */
+    /** An owner who leaves passes that on, to an admin if there is one, or else to whoever has been there longest. */
     private void leaveGroup(final Group g) {
         if (!g.out && g.members.size() > 1) {
+            boolean owner = g.creator.equals(myFp);
             g.members.remove(myFp);
-            boolean admin = g.creator.equals(myFp);
-            byte[] body = Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException { Wire.str(o, g.id); } });
-            // Only the admin has to hear it for certain, and passes it on. The rest are told if they are connected.
+            final Bye bye = new Bye();
+            bye.version = g.version; bye.key = me.publicKey();
+            try { bye.sig = me.signDigest(Crypto.sha256(bye.text(g.id))); } catch (Exception e) { /* then only the owner can pass it on */ }
+            byte[] body = Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException { Wire.str(o, g.id); bye.write(o); } });
+            // The owner has to hear it for certain, and passes it on. The rest are told if they are connected: once they know
+            // it from the owner they no longer let us in, so a goodbye still waiting for them would wait for ever.
             for (String f : g.members) {
-                if (!admin && f.equals(g.creator)) sendReliable(f, "u" + Crypto.hex(Crypto.random(16)), reliableBody(GROUP_LEFT, body));
+                if (f.equals(g.creator)) sendReliable(f, "u" + Crypto.hex(Crypto.random(16)), reliableBody(GROUP_LEFT, body));
                 else reply(f, reliable(GROUP_LEFT, "u", body));
             }
-            if (admin) { g.creator = g.members.get(0); publish(g); }  // after the goodbye, so it reads in that order
+            if (owner) resign(g);  // after the goodbye, so it reads in that order
         }
         groups.remove(g.id);
         settings.remove("ask:" + g.id);
         leftGroups.put(g.id, g.version);
     }
 
+    /** We are the owner and not in it any more. */
+    private void resign(Group g) {
+        String heir = g.heir();
+        decide(g, heir, without(g.admins, heir));
+        g.marks.put(myFp, g.version + 1);
+        publish(g);
+        settings.put("resigned:" + g.id, String.valueOf(g.version));
+    }
+
+    /** Someone left by themselves. Returns whether that is news. */
+    private boolean goodbye(Contact from, DataInputStream in) throws IOException {
+        Group g = groups.get(Wire.str(in, 64));
+        if (g == null || g.out || !g.members.contains(from.fp)) return false;
+        Bye b = new Bye();
+        b.version = g.version; b.key = from.key;
+        if (in.available() > 0) {  // nothing more before 0.10
+            b = Bye.read(in);
+            if (!Crypto.fingerprint(b.key).equals(from.fp)) return false;
+        }
+        if (!gone(g, b)) return false;
+        if (g.creator.equals(myFp)) publish(g);  // so that nobody puts them back from an older list
+        else if (b.sig.length > 0) sendGroup(g, Arrays.asList(g.creator));  // they may have thought that we are the owner
+        pruneSoon();
+        save();
+        return true;
+    }
+
+    /** Takes someone out who has said that they left. Returns false if that is not so, or no news. */
+    private boolean gone(Group g, Bye b) {
+        String fp = Crypto.fingerprint(b.key);
+        int at = b.version + 1;
+        if (!g.members.contains(fp) || fp.equals(myFp) || at <= g.mark(fp) || at > g.version + MAX_LEAP || b.sig.length > 0 && !Crypto.verify(b.key, b.text(g.id), b.sig)) return false;  // or they have been added back since
+        note(g.id, title(fp) + " left");
+        boolean wasAdmin = g.admins.contains(fp);
+        dropMember(g, fp);
+        g.marks.put(fp, at);
+        g.version = Math.max(g.version, at);
+        if (b.sig.length > 0) { g.byes.add(b); if (g.byes.size() > Bye.MAX) g.byes.remove(0); }
+        if (wasAdmin && g.creator.equals(myFp)) {
+            decide(g, myFp, without(g.admins, fp));
+            for (String f : without(g.members, myFp)) relayPlans(g, f);
+        }
+        return true;
+    }
+
     private static final String SLOT = "#";
     /** A record whose id is filled in by sendReliable. */
     private static byte[] reliableBody(byte type, byte[] body) { return reliable(type, SLOT, body); }
 
-    private boolean acceptGroupSet(Contact sender, DataInputStream in) throws IOException {
-        String id = Wire.str(in, 64);
-        int version = in.readInt();
-        String name = clip(Wire.str(in, 256), 40), admin = Wire.str(in, 64);
-        int n = in.readInt();
-        if (!id.matches("g[0-9a-f]{32}") || n < 1 || n > MAX_MEMBERS) return false;
-        Map<String, Contact> list = new LinkedHashMap<String, Contact>();
-        for (int i = 0; i < n; i++) {
-            Contact c = new Contact();
-            c.key = Wire.get(in, 200);
-            try { Crypto.checkPublicKey(c.key); } catch (Exception e) { return false; }
-            c.fp = Crypto.fingerprint(c.key);
-            c.name = clip(Wire.str(in, 256), 40);
-            c.onion = Wire.str(in, 100);
-            if (!ONION.matcher(c.onion).matches() || list.put(c.fp, c) != null) return false;
-        }
-        if (!list.containsKey(admin)) return false;
-        boolean in2 = list.containsKey(myFp);
-        Group g = groups.get(id);
-        if (g == null) {
-            Integer left = leftGroups.get(id);
-            if (!in2 || left != null && version <= left) return true;
-            // Only someone we know ourselves can put us in a group.
-            if (!sender.direct || !admin.equals(sender.fp)) return false;
-            leftGroups.remove(id);
-            g = new Group();
-            g.id = id;
-            groups.put(id, g);
-            learn(g, list, name, admin, version);
-            note(id, title(sender.fp) + " added you");
-            invitation = askFirst(g, sender.fp);
-        } else {
-            if (version <= g.version) return true;
-            if (!g.creator.equals(sender.fp)) return false;  // perhaps the news of a new admin has yet to arrive; it is resent
-            String who = title(sender.fp);
-            if (!in2) {
-                note(id, who + " removed you");
-                if (call != null && call.chat.equals(id)) endCall();
-                for (String f : new ArrayList<String>(g.members)) if (!f.equals(myFp)) dropMember(g, f);
-                g.out = true;
-                g.version = version;
-                settings.remove("ask:" + id);
-            } else {
-                if (g.out) { g.out = false; note(id, who + " added you"); invitation = askFirst(g, sender.fp); }
-                else for (String f : list.keySet()) if (!g.members.contains(f)) note(id, who + " added " + list.get(f).name);
-                for (String f : new ArrayList<String>(g.members)) if (!list.containsKey(f)) {
-                    note(id, title(f) + " is no longer in the group");  // removed, or left and we have yet to hear it from them
-                    dropMember(g, f);
-                }
-                boolean promoted = !admin.equals(g.creator) && admin.equals(myFp);
-                if (!admin.equals(g.creator)) note(id, (admin.equals(myFp) ? "You are" : list.get(admin).name + " is") + " now the admin");
-                learn(g, list, name, admin, version);
-                if (promoted) for (String f : g.members) if (!f.equals(myFp)) relayPlans(g, f);  // whatever the last admin had not got round to delivering
+    /** A list as it arrived. */
+    private static final class GroupNews {
+        String id, name, owner;
+        int version;
+        final Map<String, Contact> people = new LinkedHashMap<String, Contact>();
+        final List<Decision> chain = new ArrayList<Decision>();
+        /** By the last of them. */
+        List<String> admins = new ArrayList<String>();
+        Map<String, Integer> marks = new HashMap<String, Integer>();
+        final List<Bye> byes = new ArrayList<Bye>();
+        /** From before 0.10: only the owner sends one, and it is the whole truth. */
+        boolean old;
+        int roles() { return chain.isEmpty() ? 0 : chain.get(chain.size() - 1).version; }
+        int mark(String fp) { Integer v = marks.get(fp); return v == null ? 0 : v; }
+
+        /** Null if it is not a proper one. */
+        static GroupNews read(DataInputStream in) throws IOException {
+            GroupNews s = new GroupNews();
+            s.id = Wire.str(in, 64); s.version = in.readInt(); s.name = clip(Wire.str(in, 256), 40); s.owner = Wire.str(in, 64);
+            int n = in.readInt();
+            if (!s.id.matches("g[0-9a-f]{32}") || s.version < 0 || s.version > 1 << 30 || n < 1 || n > MAX_LIST) return null;
+            for (; n > 0; n--) {
+                Contact c = new Contact();
+                c.key = Wire.get(in, 200);
+                try { Crypto.checkPublicKey(c.key); } catch (Exception e) { return null; }
+                c.fp = Crypto.fingerprint(c.key);
+                c.name = clip(Wire.str(in, 256), 40);
+                c.onion = Wire.str(in, 100);
+                if (!ONION.matcher(c.onion).matches() || s.people.put(c.fp, c) != null) return null;
             }
+            if (s.old = in.available() == 0) return s;
+            n = in.readInt();
+            if (n < 0 || n > Decision.MAX) return null;
+            for (; n > 0; n--) {
+                Decision d = Decision.read(in);
+                try { Crypto.checkPublicKey(d.key); } catch (Exception e) { return null; }
+                if (d.version > s.version) return null;
+                s.chain.add(d);
+                s.owner = d.owner; s.admins = d.admins;
+            }
+            n = in.readInt();
+            if (n < 0 || n > MAX_LIST + Group.MAX_GONE) return null;
+            for (; n > 0; n--) {
+                String f = Wire.str(in, 64);
+                int v = in.readInt();
+                if (v < 0 || v > s.version) return null;
+                s.marks.put(f, v);
+            }
+            n = in.readInt();
+            if (n < 0 || n > Bye.MAX) return null;
+            for (; n > 0; n--) s.byes.add(Bye.read(in));
+            return s;
         }
+    }
+
+    private void meet(GroupNews s) { for (Contact c : s.people.values()) if (!c.fp.equals(myFp) && !contacts.containsKey(c.fp)) contacts.put(c.fp, c); }
+
+    /** Returns whether to confirm it; without that it is sent again, for when other news has to come first. */
+    private boolean acceptGroupSet(Contact sender, DataInputStream in) throws IOException {
+        GroupNews s = GroupNews.read(in);
+        if (s == null) return false;
+        boolean here = s.people.containsKey(myFp), claims = s.owner.equals(sender.fp) || s.admins.contains(sender.fp)
+                || !s.chain.isEmpty() && Crypto.fingerprint(s.chain.get(s.chain.size() - 1).key).equals(sender.fp);  // an owner's last word as they hand it over and leave
+        Group g = groups.get(s.id);
+        String who = title(sender.fp);
+        if (g == null || g.out) {
+            // Only what was decided about us since we went counts. The list itself may be newer, from someone yet to hear it.
+            boolean went = g != null || leftGroups.containsKey(s.id);
+            int left = !went ? 0 : g == null ? leftGroups.get(s.id) : g.marks.containsKey(myFp) && !s.old ? g.mark(myFp) : g.version;
+            if (!here && g == null && sender.direct && s.mark(myFp) > left) {
+                leftGroups.put(s.id, s.mark(myFp));  // we were taken out before we had even heard that someone put us in
+                save();
+            }
+            if (!here || went && s.owner.equals(myFp) && !s.old && g == null && s.mark(myFp) <= left) {
+                // They made us the owner while we were leaving. But never hand the same group over twice, or it would split.
+                String r = setting("resigned:" + s.id);
+                if (here && s.version <= left + MAX_LEAP && s.roles() > (r.isEmpty() ? 0 : Integer.parseInt(r)) && s.people.size() > 1) {
+                    g = fromNews(s);
+                    g.members.remove(myFp);
+                    meet(s);
+                    resign(g);
+                    leftGroups.put(g.id, g.version);
+                    save();
+                    updateAllowed();
+                }
+                return true;
+            }
+            if (g != null && !s.old && !g.creator.equals(myFp) && g.follow(s.chain) && g.creator.equals(myFp)) {  // or while someone else was removing us
+                meet(s);
+                g.out = false; g.name = s.name; g.marks = s.marks; g.version = Math.max(g.version, s.version);
+                g.members.clear(); g.members.addAll(s.people.keySet());
+                g.marks.put(myFp, g.version + 1);
+                note(g.id, "You are now the owner");
+                publish(g);
+                save();
+                updateAllowed();
+                return true;
+            }
+            if (went && (s.old ? s.version : s.mark(myFp)) <= left) return true;
+            // Only someone we know ourselves can put us in a group.
+            if (!claims) return true;
+            if (!sender.direct) return false;
+            leftGroups.remove(s.id);
+            meet(s);
+            g = fromNews(s);
+            groups.put(g.id, g);
+            note(g.id, who + " added you");
+            invitation = askFirst(g, sender.fp);
+        } else if (!merge(g, s, sender, who)) return true;
         pruneSoon();
         save();
         updateAllowed();
         return true;
     }
 
-    private void learn(Group g, Map<String, Contact> list, String name, String admin, int version) {
-        for (Contact c : list.values()) if (!c.fp.equals(myFp) && !contacts.containsKey(c.fp)) contacts.put(c.fp, c);
-        g.members.clear();
-        g.members.addAll(list.keySet());
-        g.name = name; g.creator = admin; g.version = version;
+    private static Group fromNews(GroupNews s) {
+        Group g = new Group();
+        g.id = s.id; g.name = s.name; g.creator = s.owner; g.version = s.version; g.admins = new ArrayList<String>(s.admins); g.roles = s.roles();
+        g.proof = s.chain; g.marks = s.marks; g.byes = s.byes;
+        g.members.addAll(s.people.keySet());
+        return g;
+    }
+
+    private static boolean differs(Group g, GroupNews s) { return g.members.size() != s.people.size() || !s.people.keySet().containsAll(g.members); }
+
+    /** Takes in what an admin's list knows and ours does not. Returns false if there was nothing to take. */
+    private boolean merge(Group g, GroupNews s, Contact sender, String who) {
+        if (s.version > g.version + MAX_LEAP || s.old && s.version <= g.version) return false;
+        String owner = g.creator;
+        List<String> admins = g.admins;
+        boolean boss = owner.equals(sender.fp);
+        if (s.old && boss && !s.owner.equals(owner)) {  // from before decisions were signed, but from the owner's own mouth
+            g.creator = s.owner; g.admins = new ArrayList<String>();
+            tellRoles(owner, admins, g, s);
+        } else if (g.follow(s.chain)) tellRoles(owner, admins, g, s);
+        boss |= g.creator.equals(sender.fp);
+        // What an owner sends along with handing it over is still theirs to say.
+        Decision last = s.chain.isEmpty() ? null : s.chain.get(s.chain.size() - 1);
+        boss |= last != null && last.version == s.version && s.version == g.roles && Crypto.fingerprint(last.key).equals(sender.fp);
+        boolean left = false;
+        for (Bye b : s.byes) left |= b.sig.length > 0 && gone(g, b);
+        if (left && g.creator.equals(myFp)) publish(g);
+        // What an admin did before leaving counts, though the goodbye got here first.
+        boolean parting = g.admins.contains(sender.fp) && !g.members.contains(sender.fp) && s.version < g.mark(sender.fp);
+        if (!boss && !g.admin(sender.fp) && !parting) {
+            if (!g.creator.equals(myFp)) {
+                // Perhaps they were one when they made this change, and have stopped since. The owner knows, and answers.
+                if (differs(g, s)) sendGroup(g, Arrays.asList(g.creator));
+                save();
+                return false;
+            }
+            // They were an admin until we said otherwise, and may have changed something without knowing. Others may have
+            // believed them, so say it once more, with a version above theirs.
+            boolean again = false;
+            int top = Math.max(s.version, g.version);
+            for (Map.Entry<String, Integer> e : s.marks.entrySet()) {
+                String f = e.getKey();
+                if (e.getValue() > 0 && e.getValue() >= g.mark(f) && s.people.containsKey(f) != g.members.contains(f)) { again = true; g.marks.put(f, top + 1); }
+            }
+            if (again) {
+                g.version = top;
+                meet(s);  // for as long as it takes to tell them
+                List<String> all = new ArrayList<String>(s.people.keySet());
+                all.add(sender.fp);
+                publish(g, all);
+            } else if (differs(g, s)) sendGroup(g, Arrays.asList(sender.fp));
+            save();
+            return false;
+        }
+        if (s.old) {  // the whole truth, from someone who knows no marks
+            for (String f : s.people.keySet()) if (!g.members.contains(f)) s.marks.put(f, s.version);
+            for (String f : g.members) if (!s.people.containsKey(f)) s.marks.put(f, s.version);
+        }
+        List<String> came = new ArrayList<String>();
+        boolean insist = false, news = false;  // news: we know something they do not
+        for (Map.Entry<String, Integer> e : g.marks.entrySet()) news |= e.getValue() > s.mark(e.getKey());
+        Set<String> everyone = new LinkedHashSet<String>(g.members);
+        everyone.addAll(s.people.keySet());
+        everyone.addAll(s.marks.keySet());
+        for (String f : everyone) {
+            int v = s.mark(f), mine = g.mark(f);
+            boolean was = g.members.contains(f), is = s.people.containsKey(f);
+            // Of two changes with the same version, going wins. With none at all it is from before 0.10, which only the owner knows.
+            if (v < mine || v == mine && (was == is || is && v > 0 || v == 0 && !boss)) continue;
+            if (was && !is && !boss && !f.equals(sender.fp) && g.admin(f)) {
+                if (g.creator.equals(myFp)) { insist = true; g.marks.put(f, Math.max(g.version, s.version) + 1); }
+                continue;  // only the owner can do that, and if that is us we say so
+            }
+            g.marks.put(f, v);
+            if (is && !was) {
+                came.add(f);
+                g.members.add(f);
+                if (!f.equals(myFp)) note(g.id, who + " added " + s.people.get(f).name);
+            } else if (was && !is && f.equals(myFp)) {
+                putOut(g, s, who);
+                return true;
+            } else if (was && !is) {
+                note(g.id, title(f) + " is no longer in the group");  // removed, or left and we have yet to hear it from them
+                dropMember(g, f);
+            }
+        }
+        meet(s);
+        g.version = Math.max(g.version, s.version);
+        if (boss) g.name = s.name;
+        // Another admin's newcomers have only that admin's list: if ours knows more, they need it from us. And whoever the
+        // sender did not know of has not had theirs.
+        if (insist) publish(g, sender.fp);
+        else if (g.admin(myFp)) {
+            List<String> to = new ArrayList<String>();
+            if (news || g.creator.equals(myFp)) to.addAll(came);  // from the owner in any case, so that they know who that is
+            for (String f : g.members) if (!f.equals(myFp) && !s.people.containsKey(f)) to.add(f);
+            to.remove(myFp);
+            if (!to.isEmpty()) sendGroup(g, to);
+        }
+        return true;
+    }
+
+    /** Says in the chat what has changed about who is what. */
+    private void tellRoles(String owner, List<String> admins, Group g, GroupNews s) {
+        if (!g.creator.equals(owner)) tellRole(g, s, g.creator, "now the owner");
+        for (String f : g.admins) if (!f.equals(owner) && !admins.contains(f)) tellRole(g, s, f, "now an admin");
+        for (String f : admins) if (!f.equals(g.creator) && !g.admins.contains(f) && s.people.containsKey(f)) {
+            tellRole(g, s, f, "no longer an admin");
+            if (f.equals(myFp)) dropTasks(g);
+        }
+        if (g.creator.equals(myFp) && !g.admins.contains(owner))
+            for (String f : without(g.members, myFp)) if (s.people.containsKey(f)) relayPlans(g, f);  // whatever the last owner had not got round to delivering
+    }
+
+    private void tellRole(Group g, GroupNews s, String f, String what) {
+        if (f.equals(myFp)) note(g.id, "You are " + what);
+        else if (s.people.containsKey(f)) note(g.id, s.people.get(f).name + " is " + what);
+        else if (contacts.containsKey(f)) note(g.id, title(f) + " is " + what);
+    }
+
+    /** We were removed. */
+    private void putOut(Group g, GroupNews s, String who) {
+        note(g.id, who + " removed you");
+        if (call != null && call.chat.equals(g.id)) endCall();
+        for (String f : without(g.members, myFp)) dropMember(g, f);
+        g.out = true;
+        g.version = Math.max(g.version, s.version);
+        settings.remove("ask:" + g.id);
     }
 
     // ---- tasks and meetings ----
-    // A group's admin makes its tasks, and any member can finish one. Anyone can call a meeting; whoever called it, or
-    // the admin, can change it. Each has one author at a time, so the highest version wins; answers are settled by Mark.
+    // A group's admins make its tasks, and any member can finish one. Anyone can call a meeting; whoever called it, or an
+    // admin, can change it. The highest version wins, or of two equal ones the same one everywhere (beats); answers are
+    // settled by Mark.
 
     private static final Pattern PLAN_ID = Pattern.compile("p[0-9a-f]{32}\\.[vm][0-9]{1,10}");
     private static final int MAX_PLANS = 300, MAX_NOTES = 1000;
@@ -1345,7 +1623,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     }
 
     private boolean active(Plan p) { Group g = groups.get(p.chat); return p.chat.isEmpty() || g != null && !g.out && !invited(p.chat) || contacts.containsKey(p.chat) && contacts.get(p.chat).direct; }
-    private boolean admin(String chat) { Group g = groups.get(chat); return g != null && !g.out && g.creator.equals(myFp); }
+    private boolean admin(String chat) { Group g = groups.get(chat); return g != null && !g.out && g.admin(myFp); }
     public synchronized boolean canChange(Plan p) { return active(p) && (p.chat.isEmpty() || admin(p.chat) || p.meeting && p.owner.equals(myFp)); }
 
     /** Who finished a task, or null. */
@@ -1369,7 +1647,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             mustJoin(chat);
             long now = System.currentTimeMillis();
             if (id.isEmpty()) {
-                if (!meeting && !admin(chat)) throw new IllegalArgumentException("Only the group's admin can add tasks.");
+                if (!meeting && !admin(chat)) throw new IllegalArgumentException("Only the group's admins can add tasks.");
                 p = new Plan();
                 p.id = "p" + Crypto.hex(Crypto.random(16)); p.chat = chat; p.owner = myFp; p.meeting = meeting; p.created = now;
                 if (!active(p)) throw new IllegalArgumentException("This chat is gone.");
@@ -1395,7 +1673,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     private Plan changeable(String id) {
         Plan p = plans.get(id);
         if (p == null || p.gone) throw new IllegalArgumentException("That was deleted.");
-        if (!canChange(p)) throw new IllegalArgumentException(p.meeting ? "Only whoever called it, or the admin, can change that." : "Only the group's admin can change tasks.");
+        if (!canChange(p)) throw new IllegalArgumentException(p.meeting ? "Only whoever called it, or an admin, can change that." : "Only the group's admins can change tasks.");
         return p;
     }
 
@@ -1479,12 +1757,20 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         for (Plan p : new ArrayList<Plan>(plans.values())) if (p.chat.equals(g.id) && p.version > 0 && !owed.contains(p.id)) sendPlan(p, to, true);
     }
 
-    /** Once someone else is admin, tasks from us are refused: leave them to the new admin, who hears of them all first. */
-    private void dropTasks(Group g, String heir) {
+    /** Of two changes made at the same moment, everyone keeps the same one. */
+    private static boolean beats(Plan p, Plan old) {
+        if (p.version != old.version || p.gone != old.gone) return p.version > old.version || p.version == old.version && p.gone;
+        return order(p).compareTo(order(old)) > 0;
+    }
+    /** Hexadecimal, so that it compares the same as the bytes do in the other core. */
+    private static String order(Plan p) { return Crypto.hex(Crypto.utf8(String.format(Locale.ROOT, "%020d %06d %s\n%s", p.at, p.mins, p.title, p.notes))); }
+
+    /** Once we are no longer an admin, tasks from us are refused. */
+    private void dropTasks(Group g) {
         for (Iterator<Pending> i = pending.iterator(); i.hasNext(); ) {
             Pending w = i.next();
             Plan p = plans.get(planId(w.id));
-            if (p != null && p.chat.equals(g.id) && w.id.contains(".v") && !w.peer.equals(heir) && !(p.meeting && p.owner.equals(myFp))) i.remove();
+            if (p != null && p.chat.equals(g.id) && w.id.contains(".v") && !(p.meeting && p.owner.equals(myFp))) i.remove();
         }
     }
 
@@ -1502,7 +1788,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         Group g = groups.get(gid);
         if (leftGroups.containsKey(gid) || g != null && g.out) return true;
         if (!permitted(from, gid)) return false;
-        boolean boss = g != null && g.creator.equals(from.fp);
+        boolean boss = g != null && g.admin(from.fp);
         Plan old = plans.get(p.id);
         if (old != null && !old.chat.equals(chat)) return true;
         if (old != null && old.version > 0 && old.meeting != p.meeting) return true;
@@ -1519,7 +1805,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             Mark m = readMark(in, by);
             if (boss && (p.meeting ? key.equals(by) : key.isEmpty()) && !by.equals(p.meeting ? myFp : "") && m.beats(p.marks.get(key))) p.marks.put(key, m);
         }
-        if (known && p.version <= old.version && !(p.gone && !old.gone)) {
+        if (known && !beats(p, old) && !(p.gone && !old.gone)) {
             old.marks.putAll(p.marks);
             save();
             return true;
@@ -1832,6 +2118,9 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public synchronized Call call() { return call; }
 
+    /** Everyone in a call sends their voice to everyone else, and more than this is too much for a phone over Tor. */
+    public synchronized boolean callFull() { return call != null && call.joined.size() >= MAX_IN_CALL - 1; }
+
     /** Says why not, before anyone is asked for the microphone. */
     public synchronized void canCall(String chat) {
         boolean reach = internet();
@@ -2099,7 +2388,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     private byte[] snapshot() {
         return Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
-            o.writeInt(7);
+            o.writeInt(8);
             Wire.str(o, myName); Wire.str(o, myOnion); Wire.put(o, inviteSecret);
             for (Map<String, Contact> set : Arrays.asList(contacts, requests)) {
                 o.writeInt(set.size());
@@ -2121,6 +2410,15 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 o.writeInt(g.members.size());
                 for (String f : g.members) Wire.str(o, f);
                 o.writeInt(g.version); o.writeBoolean(g.out);
+                o.writeInt(g.admins.size());
+                for (String f : g.admins) Wire.str(o, f);
+                o.writeInt(g.roles);
+                o.writeInt(g.proof.size());
+                for (Decision d : g.proof) d.write(o);
+                o.writeInt(g.marks.size());
+                for (Map.Entry<String, Integer> e : g.marks.entrySet()) { Wire.str(o, e.getKey()); o.writeInt(e.getValue()); }
+                o.writeInt(g.byes.size());
+                for (Bye b : g.byes) b.write(o);
             }
             o.writeInt(leftGroups.size());
             for (Map.Entry<String, Integer> g : leftGroups.entrySet()) { Wire.str(o, g.getKey()); o.writeInt(g.getValue()); }
@@ -2162,7 +2460,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         try {
             DataInputStream in = Wire.reader(data);
             int version = in.readInt();
-            if (version < 2 || version > 7) throw new IOException("unknown format");
+            if (version < 2 || version > 8) throw new IOException("unknown format");
             myName = Wire.str(in, big); myOnion = Wire.str(in, big);
             if (version == 2) {
                 in.readBoolean();  // the old direct calls switch
@@ -2188,6 +2486,13 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 g.id = Wire.str(in, big); g.name = Wire.str(in, big); g.creator = Wire.str(in, big);
                 for (int k = in.readInt(); k > 0; k--) g.members.add(Wire.str(in, big));
                 if (version > 5) { g.version = in.readInt(); g.out = in.readBoolean(); }
+                if (version > 7) {
+                    for (int k = in.readInt(); k > 0; k--) g.admins.add(Wire.str(in, big));
+                    g.roles = in.readInt();
+                    for (int k = in.readInt(); k > 0; k--) g.proof.add(Decision.read(in));
+                    for (int k = in.readInt(); k > 0; k--) g.marks.put(Wire.str(in, big), in.readInt());
+                    for (int k = in.readInt(); k > 0; k--) g.byes.add(Bye.read(in));
+                }
                 groups.put(g.id, g);
             }
             for (int n = in.readInt(); n > 0; n--) leftGroups.put(Wire.str(in, big), version > 5 ? in.readInt() : 1);

@@ -26,12 +26,24 @@ type contact struct {
 
 type group struct {
 	ID, Name, Admin string
-	Version         int  // goes up with every change; older lists arriving late are ignored
+	Version         int  // above that of every change we know of, so a new change can say that it came later
 	Out             bool // we were removed: the history stays, nothing more can be said
 	Members         []string
+	Admins          []string       // whom the owner (Admin) has made admins as well
+	Roles           int            // the version in which the owner last decided who is what
+	Proof           []*decision    // the owners' decisions, signed: every change of owner, and the last one
+	Byes            []*bye         // from those who left lately, signed
+	Marks           map[string]int // the version in which each person came or went; those who went stay in here
 }
 
-func (g *group) has(fp string) bool { return contains(g.Members, fp) }
+func (g *group) has(fp string) bool   { return contains(g.Members, fp) }
+func (g *group) admin(fp string) bool { return g.has(fp) && (g.Admin == fp || contains(g.Admins, fp)) }
+func (g *group) mark(fp string, version int) {
+	if g.Marks == nil {
+		g.Marks = map[string]int{}
+	}
+	g.Marks[fp] = version
+}
 
 type message struct {
 	ID, Chat, From, Text string

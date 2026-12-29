@@ -26,6 +26,7 @@ type App struct {
 	Emit      func(message []byte)
 
 	api     *api
+	ai      *assistant
 	sound   *phoneAudio
 	loud    bool
 	mu      sync.Mutex
@@ -50,18 +51,23 @@ func (a *App) Start() error {
 		if x := p.onCall(); x != nil {
 			x.node.sendAudio(b)
 		}
-	}, play: func(pcm []int16) {
+	}, play: func(pcm []int16, loudest string) {
 		b := make([]byte, 0, 2*len(pcm))
 		for _, s := range pcm {
 			b = binary.LittleEndian.AppendUint16(b, uint16(s))
 		}
-		a.emit("play", obj{"a": base64.StdEncoding.EncodeToString(b)})
+		a.emit("play", obj{"a": base64.StdEncoding.EncodeToString(b), "who": loudest})
 	}}
 	a.api = &api{p: p, phone: a, audio: a.sound, device: a.Device, jobs: map[string]*job{}}
 	if err := p.start(); err != nil {
 		return err
 	}
 	a.bluetooth()
+	a.ai = newAssistant(a)
+	a.api.ai = a.ai
+	if a.Device == "desktop" {
+		go a.ai.watch(a.quit)
+	}
 	go func() {
 		for {
 			select {
@@ -75,7 +81,7 @@ func (a *App) Start() error {
 	return nil
 }
 
-func (a *App) Stop() { close(a.quit); a.sound.stop(); a.api.p.stop() }
+func (a *App) Stop() { close(a.quit); a.ai.stop(); a.sound.stop(); a.api.p.stop() }
 
 // ask waits for an answer from the program around us.
 func (a *App) ask(kind string, m obj, answer func(a, b string)) {
@@ -129,6 +135,8 @@ func (a *App) Handle(message []byte) {
 			pcm[i] = int16(binary.LittleEndian.Uint16(b[2*i:]))
 		}
 		a.sound.mic(pcm)
+	case "speech": // what someone said in a call that the AI takes, in writing
+		go a.ai.overheard(q.Who, q.A)
 	case "save": // writes a decrypted copy where the user chose
 		go func() { reply(obj{"ok": a.saveTo(q.Who, q.A, q.B)}) }()
 	case "online": // whether there is any network at all
@@ -225,6 +233,9 @@ func (a *App) changed() {
 				x.node.with(func() { unread += x.node.unreadTotal() })
 			}
 			a.emit("changed", obj{"unread": unread})
+			if a.ai != nil {
+				a.ai.nudge()
+			}
 			a.handOver()
 		})
 	}
@@ -244,20 +255,26 @@ func (a *App) plan(news string) {
 }
 
 func (a *App) callChanged() {
-	ringing, talking := false, false
+	ringing, talking, robot := false, false, false
+	var on *Node
+	id := ""
 	if x := a.api.p.onCall(); x != nil {
 		x.node.with(func() {
 			if c := x.node.call; c != nil {
-				ringing, talking = c.ringing, !c.ringing && c.connected
+				on, id, ringing, talking = x.node, c.id, c.ringing, !c.ringing && c.connected
 			}
 		})
 	}
+	if a.ai != nil {
+		robot = a.ai.callChanged(on, id, talking)
+	}
+	a.sound.robot(robot)
 	if talking {
 		a.sound.start()
 	} else {
 		a.sound.stop()
 	}
-	a.emit("line", obj{"ringing": ringing, "talking": talking, "ring": a.api.p.current().node.setting("ring")})
+	a.emit("line", obj{"ringing": ringing, "talking": talking, "robot": robot, "ring": a.api.p.current().node.setting("ring")})
 	a.changed()
 }
 
@@ -352,14 +369,8 @@ func (a *App) radioReset(from *Node) {
 	}
 }
 
-// bluetooth follows the setting, which is on unless the user turned it off.
-func (a *App) bluetooth() {
-	on := a.api.p.current().node.setting("bluetooth") != "off"
-	a.api.p.useMesh(on)
-	if !on {
-		a.emit("radio", obj{"a": "off"})
-	}
-}
+// bluetooth is always on: a network that is there in an emergency needs every device to help carry.
+func (a *App) bluetooth() { a.api.p.useMesh(true) }
 
 func (a *App) radioState() string { a.mu.Lock(); defer a.mu.Unlock(); return a.radioOn }
 

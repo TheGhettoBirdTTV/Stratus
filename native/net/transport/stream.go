@@ -37,6 +37,7 @@ type sent struct {
 	flags byte
 	data  []byte
 	at    time.Time
+	first time.Time
 	tries int
 	here  bool // it has arrived, though something before it has not
 }
@@ -65,7 +66,9 @@ type stream struct {
 }
 
 func (m *mesh) newStream(k streamKey) *stream {
-	s := &stream{m: m, key: k, window: 4, rtt: 1500 * time.Millisecond, early: map[uint32]*sent{}, lastGood: time.Now()}
+	// Until the first answer, guess by the distance.
+	far := time.Duration(m.routes[k.peer].hops) * 200 * time.Millisecond
+	s := &stream{m: m, key: k, window: 4, rtt: 1500*time.Millisecond + far, early: map[uint32]*sent{}, lastGood: time.Now()}
 	s.cond = sync.NewCond(&s.mu)
 	m.streams[k] = s
 	go s.clock()
@@ -108,7 +111,8 @@ func (m *mesh) streamFor(from addr, b []byte) (s, fresh *stream) {
 
 // push queues one segment and sends it. s.mu is held.
 func (s *stream) push(flags byte, data []byte) {
-	x := &sent{seq: s.next, flags: flags, data: data, at: time.Now()}
+	t := time.Now()
+	x := &sent{seq: s.next, flags: flags, data: data, at: t, first: t}
 	s.next++
 	s.out = append(s.out, x)
 	s.transmit(x, false)
@@ -208,7 +212,15 @@ func (s *stream) segment(b []byte) {
 // measure takes the round trip time from a segment that has just been reported. One that was already known to be there
 // says nothing: it was only waiting for something before it to be sent again.
 func (s *stream) measure(x *sent) {
-	if x.tries > 0 || x.here {
+	if x.here {
+		return
+	}
+	if x.tries > 0 {
+		// Which of the copies was answered? The first at the earliest. If we know nothing yet, that beats sending everything
+		// twice for ever because the way is longer than we thought.
+		if !s.timed {
+			s.rtt = min(20*time.Second, time.Since(x.first))
+		}
 		return
 	}
 	if took := time.Since(x.at); !s.timed {
@@ -226,7 +238,7 @@ func (s *stream) clock() {
 		if !done && len(s.out) > 0 {
 			late := false
 			for _, x := range s.out {
-				wait := min(8*time.Second, max(700*time.Millisecond, s.rtt*2+300*time.Millisecond)<<min(x.tries, 2))
+				wait := min(30*time.Second, max(700*time.Millisecond, s.rtt*2+300*time.Millisecond)<<min(x.tries, 2))
 				if x.here || time.Since(x.at) <= wait {
 					continue
 				}

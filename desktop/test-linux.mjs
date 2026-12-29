@@ -26,7 +26,7 @@ if (process.env.KEYRING) {
   await enter(page, 'correct horse', 'correct horse'); page = await main(app);
 }
 await page.getByLabel('Your name').fill('Ann'); await page.getByRole('button', { name: 'Start' }).click(); await page.getByRole('button', { name: 'You', exact: true }).waitFor(); await page.screenshot({ path: path.join(out, 'l2-main.png') }); ok(true, 'it opens');
-ok(JSON.parse(await page.evaluate(() => Native.call('state', '', ''))).bluetooth.on, 'the Bluetooth backup is on');
+ok(JSON.parse(await page.evaluate(() => Native.call('state', '', ''))).bluetooth, 'the Bluetooth network is part of it');
 // Pressed on the real keyboard of the screen, because a key sent to the page would not pass through the window.
 const window = execFileSync('xdotool', ['search', '--onlyvisible', '--name', '^Strata$'], { encoding: 'utf8' }).trim().split('\n').pop(); execFileSync('xdotool', ['windowfocus', '--sync', window]); execFileSync('xdotool', ['key', 'ctrl+q']); await gone; ok(true, 'Ctrl+Q quits');
 

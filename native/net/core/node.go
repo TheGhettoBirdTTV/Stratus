@@ -26,8 +26,9 @@ const (
 	tMsg, tAck, tGroup, tCallInvite, tCallAccept, tCallLeave, tPair, tHello       = 1, 2, 3, 4, 5, 6, 7, 8
 	tFile, tGet, tPart, tGone, tGot, tGroupSet, tGroupLeft, tFaceAsk, tFace       = 9, 10, 11, 12, 13, 14, 15, 16, 17
 	tPlan, tMark                                                                  = 18, 19
-	maxChars, maxText, maxMembers, historySize, maxRequests                       = 4000, 16000, 16, 500, 20
+	maxChars, maxText, maxMembers, historySize, maxRequests                       = 4000, 16000, 100, 500, 20
 	Piece, maxThumb, maxFace                                                      = 32 * 1024, 6 * 1024, 32 * 1024
+	maxInCall, maxDialing                                                         = 16, 24
 	maxFile                                                                 int64 = 100 << 20
 	window                                                                        = 6
 	autoImage, autoVoice, stallMs                                           int64 = 8 << 20, 4 << 20, 20000
@@ -1014,12 +1015,20 @@ func (n *Node) dial(c *contact, at_once bool) {
 	} else if t < c.nextDial {
 		return
 	}
-	if n.dialing[c.FP] {
+	// In a big group most people are away, and Tor copes badly with a hundred attempts at once.
+	if n.dialing[c.FP] || len(n.dialing) >= pickInt(at_once, 2*maxDialing, maxDialing) {
 		return
 	}
 	n.dialing[c.FP] = true
 	b, _ := hex.DecodeString(c.FP)
 	n.send(3, new(writer).put(b).str(c.Onion))
+}
+
+func pickInt(yes bool, a, b int) int {
+	if yes {
+		return a
+	}
+	return b
 }
 
 func (n *Node) up(id uint64, fp string, outgoing, guest, nearby bool) {
@@ -1241,16 +1250,7 @@ func (n *Node) handle(from string, data []byte) {
 		n.later(n.events.callChanged)
 	case tGroupLeft:
 		ack = true
-		if g := n.groups.get(r.str(64)); g != nil && !g.Out && g.has(from) {
-			n.note(g.ID, n.title(from)+" left")
-			n.dropMember(g, from)
-			if g.Admin == n.fp {
-				n.publish(g) // so that nobody puts them back from an older list
-			}
-			n.pruneSoon()
-			n.save()
-			n.later(n.events.callChanged)
-		}
+		n.goodbye(sender, r)
 	case tPlan:
 		ack = n.acceptPlan(sender, id, r)
 	case tMark:
@@ -1286,7 +1286,7 @@ func (n *Node) handle(from string, data []byte) {
 		}
 		if kind == tCallLeave {
 			n.leftCall(from)
-		} else if !contains(n.call.joined, from) {
+		} else if !contains(n.call.joined, from) && !n.callFull() {
 			n.call.joined = append(n.call.joined, from)
 			if !n.call.ringing {
 				n.connected()
@@ -1446,6 +1446,9 @@ func (n *Node) canCall(chat string) {
 		fail("Calls need the internet. Messages still work over Bluetooth.")
 	}
 }
+
+// callFull: everyone in a call sends their voice to everyone else, and more than this is too much for a phone over Tor.
+func (n *Node) callFull() bool { return n.call != nil && len(n.call.joined) >= maxInCall-1 }
 
 func (n *Node) startCall(chat string) {
 	if n.call != nil || len(n.peers(chat)) == 0 {

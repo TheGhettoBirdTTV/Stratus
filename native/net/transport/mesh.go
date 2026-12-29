@@ -11,9 +11,13 @@ import (
 	"time"
 )
 
-// The Bluetooth backup. Every device with it switched on is a relay: it passes sealed packets along for others, at most
-// maxHops times, whether or not it knows either end. On top of that runs the same mutually authenticated TLS as over Tor
+// The Bluetooth network. Every device is a relay: it passes sealed packets along for others, whether or not it knows
+// either end, and however far they have come. On top of that runs the same mutually authenticated TLS as over Tor
 // (stream.go), so relays see only random addresses and ciphertext.
+//
+// There is no limit to the number of hops. What ends a packet's journey is that every device passes each one on only once
+// (remember). What keeps a big network from drowning in its own announcements is that everyone makes fewer of them the
+// more devices they hear (pace), and that announcements never take the half of the air that is kept for messages (afford).
 //
 // The radio itself is outside (Android, Swift, Windows). It gives us links to devices in range and carries bytes, in
 // order, over each.
@@ -23,13 +27,15 @@ import (
 // caller has that key too (hidden.go), so that nobody learns who we are by trying.
 
 const (
-	maxHops       = 7
+	meshVersion   = 2 // 1 had a limit of 7 hops
 	meshHeader    = 1 + 1 + 1 + 8 + 8 + 8
 	meshPayload   = 420
 	beaconPeriod  = 10 * time.Minute
-	linkQueue     = 96 // packets waiting for one neighbour
-	nearFor       = 150 * time.Second
-	routeFor      = 90 * time.Second
+	longWay       = 3 * time.Minute // a long way takes long
+	linkQueue     = 96              // packets waiting for one neighbour
+	rememberFor   = 3 * time.Minute // at least this long, and at most twice that
+	rememberMax   = 60000
+	routesMax     = 20000
 	maxLinks      = 12
 	relayPerSec   = 12 << 10 // bytes a second we carry for others, so nobody can wear us out
 	pktHello      = 0        // between neighbours only: who is at the other end of this link
@@ -40,6 +46,7 @@ const (
 	fragLast      = 0x40
 	announceQuick = 5 * time.Second
 	announceSlow  = 40 * time.Second
+	announceEach  = 20 * time.Millisecond // for every device within hearing, however far
 )
 
 type addr = [8]byte
@@ -53,7 +60,21 @@ type link struct {
 	wake  chan struct{}
 	gone  chan struct{}
 	part  []byte
-	piece int // of part, the next one expected; -1 if one went missing
+	piece int    // of part, the next one expected; -1 if one went missing
+	share bucket // what we carry on for this neighbour
+}
+
+// bucket is how many bytes may still go now. It fills at a steady rate.
+type bucket struct {
+	left float64
+	at   time.Time
+}
+
+func (b *bucket) fill(rate float64, t time.Time) {
+	if b.at.IsZero() {
+		b.left = rate * 4
+	}
+	b.left, b.at = min(rate*4, b.left+t.Sub(b.at).Seconds()*rate), t
 }
 
 type route struct {
@@ -75,21 +96,29 @@ type nearby struct {
 	key  []byte // the one we recognised them by
 }
 
+type known struct {
+	fp  fingerprint
+	key []byte
+}
+
 type mesh struct {
 	a       *app
 	mu      sync.Mutex
 	me      addr
 	born    time.Time
 	links   map[uint32]*link
-	seen    map[addr]time.Time
+	seen    map[addr]bool // packets we have passed on lately
+	older   map[addr]bool // and the ones before those
+	turned  time.Time     // when seen became older
 	routes  map[addr]route
 	mine    [][]byte
 	people  []person
+	beacons map[addr]known // everyone we would recognise in this period
+	period  int64
 	near    map[fingerprint]nearby
 	streams map[streamKey]*stream
 	accept  func(*stream)
-	budget  float64
-	refill  time.Time
+	all     bucket
 	stop    chan struct{}
 	nudge   chan struct{}
 	now     func() time.Time
@@ -97,16 +126,16 @@ type mesh struct {
 }
 
 func newMesh(a *app) *mesh {
-	m := &mesh{a: a, links: map[uint32]*link{}, seen: map[addr]time.Time{}, routes: map[addr]route{}, near: map[fingerprint]nearby{},
-		streams: map[streamKey]*stream{}, stop: make(chan struct{}), nudge: make(chan struct{}, 1), now: time.Now, budget: relayPerSec * 4, quick: 3}
+	m := &mesh{a: a, links: map[uint32]*link{}, seen: map[addr]bool{}, routes: map[addr]route{}, near: map[fingerprint]nearby{},
+		streams: map[streamKey]*stream{}, stop: make(chan struct{}), nudge: make(chan struct{}, 1), now: time.Now, quick: 3}
 	m.rename()
-	m.refill = m.now()
+	m.turned = m.now()
 	m.accept = func(s *stream) {
 		m.mu.Lock()
 		mine := m.mine
 		m.mu.Unlock()
 		t := tls.Server(s, a.hiddenServer(mine))
-		s.SetDeadline(time.Now().Add(90 * time.Second))
+		s.SetDeadline(time.Now().Add(longWay))
 		if t.Handshake() != nil {
 			s.Close()
 			return
@@ -144,17 +173,19 @@ func (m *mesh) close() {
 
 // ---- beacons ----
 
+func periodOf(t time.Time) int64 { return t.Unix() / int64(beaconPeriod/time.Second) }
+
 func beacon(key []byte, at time.Time) (b addr) {
 	h := hmac.New(sha256.New, key)
 	h.Write([]byte("strata mesh"))
-	h.Write(binary.BigEndian.AppendUint64(nil, uint64(at.Unix()/int64(beaconPeriod/time.Second))))
+	h.Write(binary.BigEndian.AppendUint64(nil, uint64(periodOf(at))))
 	copy(b[:], h.Sum(nil))
 	return
 }
 
 func (m *mesh) setPeople(mine [][]byte, people []person) {
 	m.mu.Lock()
-	m.mine, m.people = mine, people
+	m.mine, m.people, m.beacons = mine, people, nil
 	known := map[fingerprint]bool{}
 	for _, p := range people {
 		known[p.fp] = true
@@ -193,20 +224,18 @@ func (m *mesh) announce() {
 			}
 			m.send(pktAnnounce, addr{}, b)
 		}
-		wait := announceSlow
-		if m.quick > 0 && len(m.links) > 0 {
-			m.quick--
-			wait = announceQuick
-		}
 		t := m.now()
-		for k, at := range m.seen {
-			if t.Sub(at) > 5*time.Minute {
-				delete(m.seen, k)
+		wait := m.pace()
+		nearFor := wait * 15 / 4
+		for k, r := range m.routes {
+			if t.Sub(r.at) > wait*9/4 {
+				delete(m.routes, k)
 			}
 		}
-		for k, r := range m.routes {
-			if t.Sub(r.at) > routeFor {
-				delete(m.routes, k)
+		if m.quick > 0 && len(m.links) > 0 {
+			m.quick--
+			if wait == announceSlow { // in a small network, that is
+				wait = announceQuick
 			}
 		}
 		var lost []fingerprint
@@ -230,17 +259,39 @@ func (m *mesh) announce() {
 	}
 }
 
+// pace is the time between two of our announcements: longer when many others make them too.
+func (m *mesh) pace() time.Duration {
+	return max(announceSlow, time.Duration(len(m.routes))*announceEach)
+}
+
+// remember says whether this packet is new to us. We never forget all of them at once, or some would go round again.
+func (m *mesh) remember(id addr) bool {
+	if m.seen[id] || m.older[id] {
+		return false
+	}
+	if t := m.now(); len(m.seen) >= rememberMax || t.Sub(m.turned) > rememberFor {
+		m.older, m.seen, m.turned = m.seen, map[addr]bool{}, t
+	}
+	m.seen[id] = true
+	return true
+}
+
 func (m *mesh) announced(p []byte, from addr, hops int) (found []fingerprint) {
 	t := m.now()
-	for ; len(p) >= 8; p = p[8:] {
-		b := addr(p)
+	if m.beacons == nil || m.period != periodOf(t) {
+		m.beacons, m.period = map[addr]known{}, periodOf(t)
 		for _, x := range m.people {
 			for _, k := range x.keys {
-				if b == beacon(k, t) || b == beacon(k, t.Add(-beaconPeriod)) || b == beacon(k, t.Add(beaconPeriod)) {
-					m.near[x.fp] = nearby{from, t, hops, k}
-					found = append(found, x.fp)
+				for _, at := range []time.Time{t.Add(-beaconPeriod), t, t.Add(beaconPeriod)} {
+					m.beacons[beacon(k, at)] = known{x.fp, k}
 				}
 			}
+		}
+	}
+	for ; len(p) >= 8; p = p[8:] {
+		if x, ok := m.beacons[addr(p)]; ok {
+			m.near[x.fp] = nearby{from, t, hops, x.key}
+			found = append(found, x.fp)
 		}
 	}
 	return
@@ -286,7 +337,7 @@ func (m *mesh) drop(l *link) {
 	}
 }
 
-func (m *mesh) hello(l *link) { m.queue(l, m.packet(pktHello, 1, addr{}, nil), true) }
+func (m *mesh) hello(l *link) { m.queue(l, m.packet(pktHello, addr{}, nil), true) }
 
 // pump cuts packets to what the radio can carry at once, and paces them.
 func (m *mesh) pump(l *link) {
@@ -375,11 +426,11 @@ func (m *mesh) data(id uint32, b []byte) {
 	m.packetIn(l, p)
 }
 
-// ---- packets: version, type, hops left, random id, from, to, payload ----
+// ---- packets: version, type, hops so far, random id, from, to, payload ----
 
-func (m *mesh) packet(kind byte, ttl byte, to addr, payload []byte) []byte {
+func (m *mesh) packet(kind byte, to addr, payload []byte) []byte {
 	p := make([]byte, meshHeader, meshHeader+len(payload))
-	p[0], p[1], p[2] = 1, kind, ttl
+	p[0], p[1] = meshVersion, kind
 	rand.Read(p[3:11])
 	copy(p[11:19], m.me[:])
 	copy(p[19:27], to[:])
@@ -388,15 +439,15 @@ func (m *mesh) packet(kind byte, ttl byte, to addr, payload []byte) []byte {
 
 // send is called with m.mu held.
 func (m *mesh) send(kind byte, to addr, payload []byte) {
-	p := m.packet(kind, maxHops, to, payload)
-	m.seen[addr(p[3:11])] = m.now()
+	p := m.packet(kind, to, payload)
+	m.remember(addr(p[3:11]))
 	m.forward(nil, p)
 }
 
 func (m *mesh) forward(from *link, p []byte) {
 	to := addr(p[19:27])
 	if to != (addr{}) && p[1]&flagFlood == 0 {
-		if r, ok := m.routes[to]; ok && r.link != from && m.now().Sub(r.at) < routeFor {
+		if r, ok := m.routes[to]; ok && r.link != from && m.now().Sub(r.at) < m.pace()*9/4 {
 			m.queue(r.link, p, false)
 			return
 		}
@@ -409,11 +460,11 @@ func (m *mesh) forward(from *link, p []byte) {
 }
 
 func (m *mesh) packetIn(l *link, p []byte) {
-	if len(p) < meshHeader || len(p) > meshHeader+meshPayload || p[0] != 1 || p[2] < 1 || p[2] > maxHops {
+	if len(p) < meshHeader || len(p) > meshHeader+meshPayload || p[0] != meshVersion {
 		return
 	}
 	kind, id, from, to, body := p[1]&^flagFlood, addr(p[3:11]), addr(p[11:19]), addr(p[19:27]), p[meshHeader:]
-	hops := maxHops - int(p[2]) + 1
+	hops := min(255, int(p[2])+1) // counted for as far as a byte goes; it stops nothing
 	m.mu.Lock()
 	if m.links[l.id] != l {
 		m.mu.Unlock()
@@ -442,18 +493,20 @@ func (m *mesh) packetIn(l *link, p []byte) {
 		m.mu.Unlock()
 		return
 	}
-	if _, old := m.seen[id]; old || from == m.me {
+	if from == m.me || !m.remember(id) {
 		m.mu.Unlock()
 		return
 	}
-	if len(m.seen) > 20000 {
-		clear(m.seen)
-	}
-	m.seen[id] = t
 	// The first copy to arrive came the quickest way, so that is the way back.
 	if r, ok := m.routes[from]; !ok || r.link != l || t.Sub(r.at) > time.Second {
-		if len(m.routes) > 4000 {
-			clear(m.routes)
+		if len(m.routes) >= routesMax {
+			k := 0
+			for x := range m.routes { // in no order at all
+				if delete(m.routes, x); k >= routesMax/8 {
+					break
+				}
+				k++
+			}
 		}
 		m.routes[from] = route{l, t, hops}
 	}
@@ -466,9 +519,9 @@ func (m *mesh) packetIn(l *link, p []byte) {
 	case kind == pktStream && to == m.me:
 		s, fresh = m.streamFor(from, body)
 	}
-	if to != m.me && p[2] > 1 && m.afford(len(p), t) {
+	if to != m.me && m.afford(l, kind, len(p), t) {
 		q := append([]byte(nil), p...)
-		q[2]--
+		q[2] = byte(hops)
 		// A moment's wait, different everywhere, keeps neighbours from all talking at once.
 		if kind == pktStream && q[1]&flagFlood == 0 {
 			m.forward(l, q)
@@ -492,13 +545,20 @@ func (m *mesh) packetIn(l *link, p []byte) {
 	}
 }
 
-func (m *mesh) afford(n int, t time.Time) bool {
-	m.budget = min(relayPerSec*4, m.budget+t.Sub(m.refill).Seconds()*relayPerSec)
-	m.refill = t
-	if m.budget < float64(n) {
+// afford: how much we carry for others is limited, so nobody can wear us out. No neighbour gets more than two thirds of
+// it while others may need it, and announcements leave half of it to messages.
+func (m *mesh) afford(l *link, kind byte, n int, t time.Time) bool {
+	m.all.fill(relayPerSec, t)
+	l.share.fill(relayPerSec*2/3, t)
+	need, keep := float64(n), 0.0
+	if kind == pktAnnounce {
+		keep = .5
+	}
+	if len(m.links) > 1 && l.share.left < need+keep*relayPerSec*8/3 || m.all.left < need+keep*relayPerSec*4 {
 		return false
 	}
-	m.budget -= float64(n)
+	m.all.left -= need
+	l.share.left -= need
 	return true
 }
 
@@ -517,7 +577,7 @@ func (a *app) dialMesh(fp fingerprint) bool {
 		return false
 	}
 	s := m.dial(n.at)
-	s.SetDeadline(time.Now().Add(90 * time.Second))
+	s.SetDeadline(time.Now().Add(longWay))
 	conf, err := a.hiddenClient(&fp, n.key)
 	if err != nil {
 		s.Close()

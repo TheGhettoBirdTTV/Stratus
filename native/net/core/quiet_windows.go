@@ -6,6 +6,6 @@ import (
 )
 
 // quiet keeps Tor from opening a console window.
-func quiet(c *exec.Cmd) {
+func quietly(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 }

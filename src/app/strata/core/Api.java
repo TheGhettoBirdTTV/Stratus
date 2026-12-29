@@ -77,15 +77,17 @@ public final class Api {
                     phone.withMic(new Runnable() { public void run() { try { n.startCall(chat); } catch (IllegalStateException e) { /* a call came in first */ } } });
                     break;
                 }
-                case "answer": phone.withMic(new Runnable() { public void run() { Profiles.Profile p = profiles.onCall(); if (p != null) p.node.answer(); } }); break;
+                case "answer":
+                    if (profiles.onCall() != null && profiles.onCall().node.callFull()) throw new IllegalStateException("This call is full. Up to 16 people can talk at once.");
+                    phone.withMic(new Runnable() { public void run() { Profiles.Profile p = profiles.onCall(); if (p != null) p.node.answer(); } }); break;
                 case "hangup": { Profiles.Profile p = profiles.onCall(); if (p != null) p.node.hangUp(); break; }
                 case "switch": profiles.switchTo(a); break;
                 case "newIdentity": {
-                    String icon = node().setting("icon"), blue = node().setting("bluetooth"), tone = node().setting("tone"), ring = node().setting("ring");
+                    String icon = node().setting("icon"), tone = node().setting("tone"), ring = node().setting("ring");
                     int n = profiles.all().size();
                     Profiles.Profile p = profiles.add(a);
                     // A different look by default, so it is obvious who you are being.
-                    p.node.setSettings("look", LOOKS[n % LOOKS.length], "icon", icon, "bluetooth", blue, "tone", tone, "ring", ring);
+                    p.node.setSettings("look", LOOKS[n % LOOKS.length], "icon", icon, "tone", tone, "ring", ring);
                     break;
                 }
                 case "erase": profiles.erase(a); break;
@@ -96,9 +98,7 @@ public final class Api {
                 case "set":
                     if (a.equals("wallet") || hidden(a)) break;
                     if (a.equals("bluetooth")) {
-                        for (Profiles.Profile p : profiles.all()) p.node.setSetting(a, b);
-                        profiles.bluetooth();
-                        if (b.isEmpty()) phone.askBluetooth();
+                        phone.askBluetooth();  // there is no switch: everyone helps carry. This only asks the phone to allow it.
                         break;
                     }
                     if (a.equals("tone") || a.equals("ring")) {
@@ -130,7 +130,9 @@ public final class Api {
                 case "join": node().join(a); break;
                 case "groupAdd": node().addToGroup(a, Arrays.asList(b.split(","))); break;
                 case "groupRemove": node().removeFromGroup(a, b); break;
-                case "groupAdmin": node().makeAdmin(a, b); break;
+                case "groupAdmin": node().setAdmin(a, b, true); break;
+                case "groupMember": node().setAdmin(a, b, false); break;
+                case "groupOwner": node().makeOwner(a, b); break;
                 case "picture": node().setFace(a.isEmpty() ? null : Base64.getDecoder().decode(a)); break;
                 case "get":
                     if (hidden(a)) throw new IllegalArgumentException("Unknown action");
@@ -170,7 +172,7 @@ public final class Api {
     private static boolean tune(String name) { return name.matches("(tone|ring)-[a-z]{1,20}"); }
 
     /** Never shown to the screens. */
-    private static boolean hidden(String key) { return key.startsWith("mesh") || key.startsWith("ask:"); }
+    private static boolean hidden(String key) { return key.startsWith("mesh") || key.startsWith("ask:") || key.startsWith("resigned:"); }
 
     private String unsaved(String method, String a) {
         switch (method) {
@@ -350,7 +352,7 @@ public final class Api {
         for (Contact c : node().requests()) requests.add(person(c));
         return obj("locked", false, "name", node().name(), "fp", node().myFp, "pic", node().myFace(), "tor", node().torPercent(), "ready", node().ready(),
                 "look", node().setting("look"), "tone", node().setting("tone"), "ring", node().setting("ring"), "wallet", !node().setting("wallet").isEmpty(), "icon", node().setting("icon"), "internet", node().hasNetwork(), "unsaved", node().unsaved(),
-                "bluetooth", new Raw(obj("on", !node().setting("bluetooth").equals("off"), "state", profiles.radioState(), "near", node().nearCount())), "chats", chats, "requests", requests, "identities", people, "identity", profiles.current().id, "call", new Raw(call));
+                "bluetooth", new Raw(obj("state", profiles.radioState(), "near", node().nearCount())), "chats", chats, "requests", requests, "identities", people, "identity", profiles.current().id, "call", new Raw(call));
     }
 
     private static String person(Contact c) { return obj("fp", c.fp, "name", c.name); }
@@ -377,10 +379,10 @@ public final class Api {
         }
         if (g != null) for (String f : g.members) {
             boolean me = f.equals(node().myFp);
-            members.add(obj("fp", f, "pic", node().faceOf(f), "admin", f.equals(g.creator), "name", me ? node().name() : node().title(f), "me", me, "known", me || node().contact(f) != null && node().contact(f).direct, "online", me || node().online(f)));
+            members.add(obj("fp", f, "pic", node().faceOf(f), "admin", g.admin(f), "owner", f.equals(g.creator), "name", me ? node().name() : node().title(f), "me", me, "known", me || node().contact(f) != null && node().contact(f).direct, "online", me || node().online(f)));
         }
         String by = node().invitedBy(id);
-        return obj("id", id, "by", by == null ? "" : by, "pic", node().faceOf(id), "name", node().title(id), "group", g != null, "out", g != null && g.out, "admin", g != null && g.creator.equals(node().myFp), "members", members, "online", g == null && node().online(id), "nearby", node().isNearby(id),
+        return obj("id", id, "by", by == null ? "" : by, "pic", node().faceOf(id), "name", node().title(id), "group", g != null, "out", g != null && g.out, "admin", g != null && !g.out && g.admin(node().myFp), "owner", g != null && g.creator.equals(node().myFp), "members", members, "online", g == null && node().online(id), "nearby", node().isNearby(id),
                 "accepted", c == null || c.accepted, "verified", c != null && c.verified, "plans", plans(id), "messages", messages);
     }
 

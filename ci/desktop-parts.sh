@@ -12,6 +12,7 @@ case "$1" in
   *) echo "mac-arm64, mac-x64, win-x64, linux-x64 or linux-arm64?"; exit 1 ;;
 esac
 ci/tor-bundle.sh $TOR "$OUT"
+ci/speech-bundle.sh "$(echo "$1" | sed s/^mac/darwin/)" "$OUT"
 (cd native/net && CGO_ENABLED=0 GOOS=$OS GOARCH=$ARCH go build -trimpath -ldflags '-s -w' -o "../../$OUT/strata-core$EXE" ./desktop)
 # The Bluetooth radio
 if [ $OS = windows ]; then

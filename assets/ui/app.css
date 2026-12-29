@@ -235,6 +235,10 @@ button.big { display: block; }
 .block p + .btn { margin-top: 14px; }
 .item { display: flex; align-items: center; width: 100%; min-height: 64px; }
 .item.faint { opacity: .6; }
+.item > svg { width: 20px; height: 20px; flex: none; color: var(--dim); }
+.item .grow + .tick { margin-left: 14px; }
+textarea.field { padding: 14px 18px; line-height: 1.4; resize: vertical; } textarea.field + p { margin-top: 10px; }
+.block + p { margin-top: 30px; }
 .stackup .btn + .btn { margin-top: 10px; }
 .item .face { width: 46px; height: 46px; margin-right: 14px; flex: none; }
 .item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

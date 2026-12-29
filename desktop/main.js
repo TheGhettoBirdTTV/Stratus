@@ -123,7 +123,8 @@ function heard(m) {
     case 'reply': { const f = waiting.get(m.id); waiting.delete(m.id); if (f) f(m); break; }
     case 'changed': run('app.changed()'); if (MAC) app.dock.setBadge(m.unread ? String(m.unread) : ''); else if (LINUX) app.setBadgeCount(m.unread || 0); break;
     case 'line': line(m); break;
-    case 'play': if (audio && !audio.isDestroyed()) audio.webContents.send('play', Buffer.from(m.a, 'base64')); break;
+    case 'play': if (robot) speech.hear(Buffer.from(m.a, 'base64'), m.who); else if (audio && !audio.isDestroyed()) audio.webContents.send('play', Buffer.from(m.a, 'base64')); break;
+    case 'say': speech.say(m.text).then((b) => tell({ t: 'answer', id: m.id, a: b.toString('base64'), b: '' }), (e) => tell({ t: 'answer', id: m.id, a: '', b: e.message })); break;
     case 'news': news(m); break;
     case 'radio': radio(m.a); break;
     case 'askBluetooth': if (LINUX) { if (m.state === 'off' && ble) ble.stdin.write('power\n'); else say('Your system does not let Strata use Bluetooth. Look in its Bluetooth settings.'); } else shell.openExternal(MAC ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth' : 'ms-settings:bluetooth'); break;
@@ -192,9 +193,20 @@ ipcMain.on('native', async (e, method, a, b) => {
   if (!win || e.sender !== win.webContents) { e.returnValue = '{}'; return; }
   if (method === 'tune') { e.returnValue = JSON.stringify(TUNE.test(a) ? { data: tune(a).toString('base64') } : {}); return; }
   if (method === 'lock') { e.returnValue = JSON.stringify({ on: keys.locked(), needed: keys.needed(), after }); if (a) lockSettings(a); return; }
+  if (method === 'aiConnect') { e.returnValue = JSON.stringify(connect(a, b)); return; }
   if (method === 'unlock') { e.returnValue = '{}'; unlock(); return; }
   e.returnValue = (await ask({ t: 'call', m: method, a, b })).a;
 });
+/** Claude and ChatGPT on this computer: whether they know of Strata, and changing that. */
+function connect(who, on) {
+  try {
+    const bin = DEV && DEV.bin || path.join(app.isPackaged ? process.resourcesPath : __dirname, 'bin'), c = require('./connect')(app.getPath('userData'), path.join(app.getPath('userData'), 'data'), path.join(bin, 'strata-core' + (WINDOWS ? '.exe' : '')), DEV && DEV.home || undefined);
+    if (away) return {};
+    if (who) c.set(who === 'claude' ? 'claude' : 'chatgpt', on === '1');
+    else if (fs.existsSync(c.bridge)) c.refresh();
+    return c.state();
+  } catch (e) { return { error: e.message }; }
+}
 const tune = (name) => fs.readFileSync(path.join(inside, 'assets', 'ui', name + '.wav'));
 
 function wear(name) {
@@ -216,12 +228,15 @@ function news(m) {
 }
 
 // ---- calls ----
-let ring;
+let ring, robot = false;
+const speech = require('./speech')(path.join(DEV && DEV.bin || path.join(app.isPackaged ? process.resourcesPath : __dirname, 'bin'), 'speech'), (m) => tell({ t: 'speech', a: m.text, who: m.who }));
 function line(m) {
   run('app.changed()');
   if (m.ringing && !ring) { ring = new Notification({ title: 'Incoming call', body: 'Open Strata to answer', silent: true, urgency: 'critical', timeoutType: 'never' }); ring.on('click', openWindow); ring.show(); openWindow(); if (MAC) app.dock.bounce('critical'); else win.flashFrame(true); }
   if (!m.ringing && ring) { ring.close(); ring = null; }
-  const wanted = m.ringing ? 'ring' : m.talking ? 'talk' : '';
+  robot = !!(m.robot && m.talking);  // then our microphone stays closed, and what the others say is written down
+  if (!robot) speech.close();
+  const wanted = m.ringing && !m.robot ? 'ring' : m.talking && !m.robot ? 'talk' : '';
   if (!wanted) { if (audio) audio.destroy(); audio = null; return; }
   if (audio && audio.mode === wanted) return;
   if (audio) audio.destroy();
@@ -296,7 +311,7 @@ app.on('second-instance', (e, argv) => argv.includes('--quit') ? app.quit() : in
 app.on('open-url', (e, url) => { e.preventDefault(); if (app.isReady()) invited(url); else invite = url; });
 app.on('activate', () => { if (core) openWindow(); });
 app.on('window-all-closed', () => {});
-app.on('before-quit', () => { quitting = true; if (core) core.stdin.end(); if (ble) ble.stdin.end(); });
+app.on('before-quit', () => { quitting = true; speech.close(); if (core) core.stdin.end(); if (ble) ble.stdin.end(); });
 
 app.whenReady().then(async () => {
   const ui = path.join(inside, 'assets', 'ui');
@@ -314,6 +329,7 @@ app.whenReady().then(async () => {
   setInterval(() => { if (after && powerMonitor.getSystemIdleTime() >= after * 60) lockNow(); }, 10000);
   powerMonitor.on('lock-screen', lockNow);
   powerMonitor.on('suspend', lockNow);
+  connect('');  // after an update, the copy that others start is updated too
   invite = invite || process.argv.find((a) => a.startsWith('strata:'));
   Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
   openWindow();

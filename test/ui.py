@@ -239,9 +239,10 @@ def bluetooth(a, fp, air):
         finally:
             for x in relays: os.kill(x, signal.SIGCONT)
         ok(True, f"a Wi-Fi with no internet behind it is noticed too, after {took:.0f} s"); wait(lambda: chat(0, J)["online"] and not chat(0, J)["nearby"], "back again", 240); a.until("No internet", gone=True); ok(True, "and so is its return")
-    # Off is off.
-    a.tap("You"); a.tap("Profile and settings"); a.p.get_by_role("checkbox", name="Bluetooth backup").scroll_into_view_if_needed(); a.sync(); a.shot("98-setting"); a.p.get_by_role("checkbox", name="Bluetooth backup").click(); a.sync(500)
-    wait(lambda: not air.on[0], "radio off"); ok(call(0, "state")["bluetooth"]["on"] is False, "it can be switched off"); a.p.get_by_role("checkbox", name="Bluetooth backup").click(); a.sync(); wait(lambda: air.on[0], "radio on"); a.tap("Back"); air.near()
+    # Everyone helps carry: there is no switch, only what the system allows.
+    a.tap("You"); a.tap("Profile and settings"); a.p.get_by_text("Bluetooth network").scroll_into_view_if_needed(); a.sync(); a.shot("98-setting")
+    ok(a.p.get_by_role("checkbox", name="Bluetooth").count() == 0 and a.p.get_by_text("helps carry messages for everyone").count() == 1, "the settings say that every device helps carry"); rpc(0, "set", "bluetooth", "off"); a.p.wait_for_timeout(800)
+    ok(air.on[0], "and nothing switches that off"); a.tap("Back"); air.near()
 
 def media(a, fp):
     """Voice messages, photos and files, both directions, with Jess."""
@@ -357,12 +358,24 @@ def people(a, fp):
     a.p.locator(".item", has_text="Dana").click(); a.sync(); a.shot("74-manage"); a.tap("Remove from group"); a.tap("Remove"); a.sync(500); assert a.p.locator(".item", has_text="Dana").count() == 0
     end = time.time() + 40
     while not call(3, "chat", g)["out"]: assert time.time() < end; a.p.wait_for_timeout(150)
-    ok(True, "the admin can remove someone"); d = Phone(a.p.context.browser, 3); d.p.locator(".chat", has_text="Bird Seed crew").click(); d.sync(); d.shot("75-removed")
+    ok(True, "the owner can remove someone"); d = Phone(a.p.context.browser, 3); d.p.locator(".chat", has_text="Bird Seed crew").click(); d.sync(); d.shot("75-removed")
     ok(d.p.get_by_text("no longer in this group").count() >= 1 and not d.p.get_by_label("Message", exact=True).is_visible(), "they can read but not write"); d.ctx.close()
     a.tap("Add people"); a.p.get_by_role("checkbox", name="Dana").click(); a.shot("76-add-people"); a.tap("Add to group"); a.sync(500); assert a.p.locator(".item", has_text="Dana").count() == 1; end = time.time() + 40
     while call(3, "chat", g)["out"]: assert time.time() < end; a.p.wait_for_timeout(150)
     join(g, 3)
     a.tap("Back"); a.sync(); a.shot("77-group-notes"); ok(a.p.locator(".day", has_text="You added Dana").count() == 1, "and add them again, with notes in the chat"); a.tap("Back")
+    # A second admin, chosen on the screen, adds and removes people too.
+    a.p.locator(".chat", has_text="Bird Seed crew").click(); a.sync(); a.p.locator(".who").click(); a.sync(); a.p.locator(".item", has_text="Dana").click(); a.sync(); a.shot("77b-owner-choices"); a.tap("Make admin"); a.sync(); a.tap("Make admin"); a.sync(500)
+    who = lambda w, n: [m for m in call(w, "chat", g)["members"] if m["name"] == n]
+    end = time.time() + 40
+    while not call(3, "chat", g)["admin"]: assert time.time() < end; a.p.wait_for_timeout(150)
+    a.shot("77c-two-admins"); ok(a.p.locator(".item", has_text="Dana").get_by_text("Admin").count() == 1 and a.p.get_by_text("Owner", exact=True).count() == 1, "the owner can make someone else an admin")
+    ok(json.loads(rpc(3, "groupRemove", g, fp["Bird"])).get("error", "").startswith("Only the group's owner"), "an admin cannot remove the owner")
+    m = fp["Marcus"]; call(3, "groupRemove", g, m); end = time.time() + 40
+    while who(0, "Marcus") or not call(2, "chat", g)["out"]: assert time.time() < end; a.p.wait_for_timeout(150)
+    ok(True, "the second admin removes someone, and everyone agrees"); call(0, "groupAdd", g, m); end = time.time() + 40
+    while call(2, "chat", g)["out"] or not who(3, "Marcus"): assert time.time() < end; a.p.wait_for_timeout(150)
+    join(g, 2); call(0, "groupMember", g, fp["Dana"]); a.tap("Back"); a.tap("Back"); a.sync()
     call(2, "remove", g); a.until("Marcus left"); ok(True, "anyone can leave")
     a.tap("Add someone"); a.p.get_by_role("button", name="Share the app").scroll_into_view_if_needed(); a.shot("78-add-someone"); a.tap("Share the app"); a.shot("79-share-app"); a.tap("Copy the link" if 0 in GO else "Choose how to send it"); ok("shareapp" in rpc(0, "#log"), "the app can be shared from inside"); a.tap("Back")
 

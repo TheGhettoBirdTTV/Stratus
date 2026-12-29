@@ -199,5 +199,5 @@ func (n *Node) radio(what byte, id int, mtu int, b []byte) {
 
 // private settings are never shown to the screens.
 func privateSetting(key string) bool {
-	return strings.HasPrefix(key, "mesh") || strings.HasPrefix(key, "ask:")
+	return strings.HasPrefix(key, "mesh") || strings.HasPrefix(key, "ask:") || strings.HasPrefix(key, "resigned:") || key == "ai"
 }

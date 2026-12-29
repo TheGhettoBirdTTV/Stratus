@@ -27,6 +27,17 @@ public final class Crypto {
         if (k.getParams().getCurve().getField().getFieldSize() != 256) throw new GeneralSecurityException("not a P-256 key");
     }
 
+    /** Whether this P-256 key signed this text, as ECDSA with SHA-256. */
+    static boolean verify(byte[] key, byte[] text, byte[] sig) {
+        try {
+            checkPublicKey(key);
+            Signature s = Signature.getInstance("SHA256withECDSA");
+            s.initVerify(KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(key)));
+            s.update(text);
+            return s.verify(sig);
+        } catch (GeneralSecurityException | RuntimeException e) { return false; }
+    }
+
     public static String hex(byte[] b) {
         StringBuilder s = new StringBuilder(b.length * 2);
         for (byte x : b) s.append(Character.forDigit((x >> 4) & 15, 16)).append(Character.forDigit(x & 15, 16));

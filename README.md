@@ -2,7 +2,7 @@
 
 Private messages, calls, files, shared tasks, meetings and a crypto wallet, straight between people's own devices.
 There is no Strata server, no account and no phone number. Everything travels through Tor, so the people you talk to do not see your IP address.
-When there is no internet, messages hop over Bluetooth from one nearby device to the next.
+When there is no internet, messages hop over Bluetooth from one nearby device to the next, as far as there are devices.
 
 For **Android, iPhone, Mac, Windows and Linux**, and all of them talk to each other.
 
@@ -55,10 +55,11 @@ Apple only allows apps that are signed with an Apple account, so there is no one
 
 ## What it does
 
-- **Messages, voice messages, photos and files** up to 100 MB, to one person or groups of up to 16
-- **Bluetooth backup:** with no internet, messages travel through nearby devices that run Strata, up to seven hops. [How it works](#bluetooth-backup)
-- **Voice calls**, one to one and in groups
-- **Tasks:** a group's admin adds them with deadlines, anyone in the group can finish them, and everyone is notified and reminded
+- **Messages, voice messages, photos and files** up to 100 MB, to one person or groups of up to 100, which can have several admins
+- **Bluetooth network:** with no internet, messages travel through nearby devices that run Strata, across any number of them. Every device helps carry. [How it works](#bluetooth-network)
+- **Voice calls**, one to one and in groups, with up to 16 people talking
+- **An AI assistant, if you want one:** on Mac, Windows and Linux, let Claude or ChatGPT read and answer chats you choose, and take calls. [How it works](#ai-assistant)
+- **Tasks:** a group's admins add them with deadlines, anyone in the group can finish them, and everyone is notified and reminded
 - **Calendar and meetings:** invite a group or one person, see who is coming, start the call from the meeting
 - **Wallet** for Bitcoin, Ethereum and Solana, with payments and requests inside chats. Real coins, which you put in yourself
 - **Up to five separate identities** on one device, each with its own key, address and Tor circuits
@@ -73,7 +74,8 @@ The [user guide](docs/GUIDE.md) covers all of it, including what Strata does not
 | | Android | iPhone | Mac, Windows and Linux |
 |---|---|---|---|
 | Reachable in the background | Yes | **No.** iOS stops the app about half a minute after you leave it. Messages and calls arrive only while it is open | Yes, while signed in. Closing the window keeps it running |
-| Bluetooth backup in the background | Yes. On Android 8 to 11, mostly while the app is open | Slower, and only while iOS keeps the app in memory. Two iPhones that are both in the background may not find each other | Yes, on computers with Bluetooth. Some Windows PCs can find others but not be found. On Linux only one device at a time can connect to yours, besides the three it connects to |
+| Bluetooth network in the background | Yes. On Android 8 to 11, mostly while the app is open | Slower, and only while iOS keeps the app in memory. Two iPhones that are both in the background may not find each other | Yes, on computers with Bluetooth. Some Windows PCs can find others but not be found. On Linux only one device at a time can connect to yours, besides the three it connects to |
+| AI assistant | No | No | Yes, if you switch it on |
 | Task and meeting reminders | Always | Always | While it is running |
 | News of messages and new tasks | Yes | Only while open or just left | Yes |
 | Wallet is unlocked by | Screen lock | Face ID, Touch ID or passcode | A wallet password you choose |
@@ -84,23 +86,41 @@ The [user guide](docs/GUIDE.md) covers all of it, including what Strata does not
 
 An identity lives on one device. There is no syncing: Strata on your phone and on your computer are two different people to your contacts.
 
-## Bluetooth backup
+## Bluetooth network
 
 ![No internet, a chat over Bluetooth, and the setting](docs/bluetooth.png)
 
-It is on by default in every version, and can be turned off under **Profile and settings**.
+Every device with Strata is part of it, whether or not its owner knows the people whose messages it carries. The more devices there are, the further it reaches when the internet is gone. There is no limit to the number of hops.
 
 - **Your own messages use it only when there is no internet**, or when a contact without internet reaches you that way. When the internet returns, Strata goes back to it.
-- **Every device helps all the time**, also while it is online. It passes on sealed packets for others, which it cannot read, and it cannot tell who they are for. This takes some battery.
+- **Every device helps all the time**, also while it is online. It passes on sealed packets for others, which it cannot read, and it cannot tell who they are for. Only the person a message is for can open it: it is the same end-to-end encryption as over the internet. This takes some battery.
+- **There is no switch for it in Strata.** To stop it, switch off Bluetooth on the device, or do not allow Strata to use it.
 - **There must be an unbroken chain of devices** between you and the other person at that moment, each within Bluetooth range of the next (very roughly 10 to 30 metres indoors). Nobody in between stores a message for later. Yours waits on your own device until there is a way through.
 - **Contacts recognise each other after connecting once over the internet with version 0.9 or later.** Someone who has made their invite before can also be added on the spot, with no internet.
 - **Calls and files over 1 MB wait for the internet.** So does the wallet.
 - **What people nearby can notice:** that some device here runs Strata. Not whose, except that your contacts, and anyone who holds your current invite, can recognise yours. A device shows who it is only to a caller that proves it has your contact code or your invite.
-- **Version 0.9.2 does not talk Bluetooth with 0.9.0 and 0.9.1**, because those showed who they are to anyone who connected. Over the internet they work together.
+- **A big network slows down before it breaks.** Bluetooth is slow, a few kilobytes a second for everything that passes through one device. The more devices there are, the less often each announces itself, and half of the capacity is kept for messages. In a crowd, expect texts to get through, slowly.
+- **Version 0.10 does not talk Bluetooth with older versions**, which stop after seven hops. Over the internet they work together.
 
-> The radio code is new. The Linux one is tested through the real Linux Bluetooth system with virtual adapters, the others only with simulated Bluetooth and on build machines that have none. Try it between your own devices before you count on it.
+> Tested with up to 41 simulated devices in a row, not with a real crowd. The Linux radio is tested through the real Linux Bluetooth system with virtual adapters, the others only with simulated Bluetooth and on build machines that have none. Try it between your own devices before you count on it.
+
+## AI assistant
+
+On Mac, Windows and Linux you can let Claude or ChatGPT act for you, with the account you already have there. It is **off until you switch it on** under **Profile and settings, AI assistant**, and then sees only the chats you choose. There are two ways to use it, and you can combine them:
+
+- **By itself, in the background.** Strata asks Claude Code or Codex (ChatGPT's program) on your computer whenever someone writes in a chat where it may reply, or calls, and passes on the answer. No window has to be open. The program it asks gets no tools: it cannot read your files, run anything or browse.
+- **From their apps.** **Connect Claude** and **Connect ChatGPT** add Strata to the Claude app, Claude Code, and the ChatGPT desktop app or Codex, as a local [MCP](https://modelcontextprotocol.io) server with nine tools: list chats, read, send, wait for news, and start, answer, hear, speak in and end calls. Any other program that speaks MCP can use the same command. ChatGPT on the web cannot reach it.
+
+**In calls** your computer writes down what people say with a small speech model that comes with Strata, and reads out the answers with its own voice. No sound is sent to anyone else. The model understands English. An answer takes a few seconds, as the AI has to be asked each time. You can take over at any moment.
+
+**What to know before you switch it on:**
+
+- What the assistant reads or hears goes, as text, to Anthropic or OpenAI, under their rules. The people you talk to did not choose that. So everything it writes starts with `[AI]`, and in a call it says what it is first. Neither can be turned off.
+- People may try to trick it. It has your notes and the chats you chose, so do not put anything there that others may not learn.
+- While it is on, other programs in your own account on this computer could reach the chats you chose, too.
 
 ## Wallet fees
+
 
 Strata takes a service fee out of the amount sent, and shows it before you confirm. The network's own fee is paid on top by the sender.
 
@@ -135,7 +155,8 @@ Found a security problem? Please use **Security, Report a vulnerability** on thi
 | `assets/ui` | The screens, shared by every version |
 | `wallet` | The wallet engine, bundled into `assets/vault` |
 | `native/net/transport` | Encrypted connections over Tor and the Bluetooth mesh (Go), shared by every version |
-| `native/net/core` | Contacts, groups, messages, calls, tasks: the core for iPhone, Mac, Windows and Linux (Go) |
+| `native/net/core` | Contacts, groups, messages, calls, tasks: the core for iPhone, Mac, Windows and Linux (Go). `ai.go` and `engine.go` are the AI assistant |
+| `native/net/mcp` | How Claude, ChatGPT and other programs reach it |
 | `src` | The Android app, with its own Java version of that core |
 | `desktop` | The Mac, Windows and Linux app (Electron). `desktop/ble` is its Bluetooth radio, one for each system; the Mac shares `ios/Strata/BLE.swift` |
 | `ios` | The iPhone app (Swift) |
@@ -160,6 +181,8 @@ Then choose your team under Signing & Capabilities, change the bundle identifier
 
 ### Tests
 
+- `native/net/core/groups_test.go` and `test/GroupsTest.java` play hundreds of random histories in which several admins act at once and news arrives in any order, and check that everyone ends up with the same group.
+- `test/desktop.sh DIR test-ai.mjs` connects a program to the AI assistant over MCP and has it answer messages and a real call between two copies. No test asks a real AI.
 - `./test.sh` runs the cores over a private Tor network. `test/ui.sh DIR` drives the real screens; with `GO=0,2` in front, two of the four people use the Go core and two the Android one, so every message format is checked between them. Bluetooth is played by `test/air.py`, which decides who is in range of whom.
 - `test/SaveTest.java` and `native/net/core/commit_test.go` check what happens when a device cannot store something, and who learns what about whom.
 - `cd wallet && npm install && node build.mjs && node test.mjs` pays with every coin on simulated chains that apply the real networks' rules. No test moves real money.

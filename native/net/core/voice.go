@@ -139,8 +139,8 @@ func (j *jitter) poll() []byte {
 
 // phoneAudio turns microphone frames into voice for the people in a call, and theirs into one stream to play.
 type phoneAudio struct {
-	send    func([]byte)  // an encoded frame for everyone
-	play    func([]int16) // 20 ms to play, every 20 ms
+	send    func([]byte)                      // an encoded frame for everyone
+	play    func(pcm []int16, loudest string) // 20 ms to play, every 20 ms, and who is the loudest in it
 	mu      sync.Mutex
 	from    map[string]*jitter
 	levels  map[string]int
@@ -148,6 +148,40 @@ type phoneAudio struct {
 	muted   bool
 	voice   codec
 	stopped chan struct{}
+	machine bool    // an AI speaks here instead of whoever is at the microphone
+	words   []int16 // what it has yet to say
+}
+
+func (a *phoneAudio) robot(on bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.machine != on {
+		a.machine, a.words = on, nil
+	}
+}
+
+// speak takes 16-bit samples, least significant byte first.
+func (a *phoneAudio) speak(b []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := 0; a.machine && i+1 < len(b); i += 2 {
+		a.words = append(a.words, int16(uint16(b[i])|uint16(b[i+1])<<8))
+	}
+}
+
+func (a *phoneAudio) hush() { a.mu.Lock(); a.words = nil; a.mu.Unlock() }
+
+// finish waits until it has said everything.
+func (a *phoneAudio) finish(limit time.Duration) {
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		a.mu.Lock()
+		done := len(a.words) == 0
+		a.mu.Unlock()
+		if done {
+			time.Sleep(700 * time.Millisecond) // the last of it is still on its way
+			return
+		}
+	}
 }
 
 func (a *phoneAudio) start() {
@@ -185,6 +219,15 @@ func (a *phoneAudio) receive(peer string, seq int, frame []byte) {
 
 // mic takes exactly 20 ms.
 func (a *phoneAudio) mic(pcm []int16) {
+	a.mu.Lock()
+	machine := a.machine
+	a.mu.Unlock()
+	if !machine {
+		a.voiced(pcm)
+	}
+}
+
+func (a *phoneAudio) voiced(pcm []int16) {
 	if len(pcm) != Samples {
 		return
 	}
@@ -236,22 +279,34 @@ func (a *phoneAudio) mix(stopped chan struct{}) {
 		default:
 		}
 		sum := make([]int, Samples)
+		loudest, most := "", 0
 		a.mu.Lock()
 		for peer, j := range a.from {
 			pcm := decode(j.poll())
 			a.levels[peer] = 0
 			if pcm != nil {
 				a.levels[peer] = loudness(pcm)
+				if a.levels[peer] > most {
+					loudest, most = peer, a.levels[peer]
+				}
 				for i, v := range pcm {
 					sum[i] += int(v)
 				}
 			}
 		}
+		var said []int16
+		if a.machine { // silence too: the others hear a line that is open
+			said = make([]int16, Samples)
+			a.words = a.words[copy(said, a.words):]
+		}
 		a.mu.Unlock()
+		if said != nil {
+			a.voiced(said)
+		}
 		out := make([]int16, Samples)
 		for i, v := range sum {
 			out[i] = int16(max(-32768, min(32767, v)))
 		}
-		a.play(out)
+		a.play(out, loudest)
 	}
 }

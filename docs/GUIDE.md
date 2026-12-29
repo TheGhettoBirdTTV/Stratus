@@ -20,19 +20,20 @@ This describes the Android app. The others work the same way, except where [the 
 - It cannot connect where Tor itself is blocked. Bridges are not supported.
 - There is no push service. The other phone must be on with Strata running; messages wait on yours until then.
 
-## Bluetooth backup
+## Bluetooth network
 
 - With no internet at all, the chat list says **No internet** and Strata looks for people nearby. Chats then say **Connected over Bluetooth**.
 - Messages, voice messages, photos up to 1 MB, tasks and meetings work. Calls, larger files and the wallet wait for the internet.
-- It reaches further than your own Bluetooth: up to seven hops, through any devices running Strata, also strangers'. They pass on
-  sealed packets and cannot read them or tell who they are for. Yours does the same for others, by default and also while you are online.
+- It reaches further than your own Bluetooth: through any number of devices running Strata, also strangers'. They pass on
+  sealed packets and cannot read them or tell who they are for. Only the person a message is for can open it. Yours does the same for others, all the time.
 - There has to be a complete chain of devices at that moment. Nobody in between keeps a message for later; it waits on your phone.
-- **0.9.2 and newer do not talk Bluetooth with 0.9.0 and 0.9.1.** The older ones showed their identity to anyone who connected. Update both ends.
+- **0.10 does not talk Bluetooth with older versions**, which stop after seven hops. Update everyone.
+- The further away someone is, and the more devices take part, the longer a message takes. Bluetooth is slow, and everyone shares it.
 - Your contacts recognise your device once you have connected over the internet with version 0.9 or later at both ends. A new person can also scan your
   invite with no internet, if your Strata has been online at least once.
 - Only the identity on screen takes part, so that nobody nearby can tell that two identities share a device.
 - Strata also switches when a Wi-Fi is connected but leads nowhere. Noticing that can take a few minutes.
-- Turn it off under **Profile and settings, Bluetooth backup**. That also stops your device from helping others.
+- Every device helps carry, so there is no switch for it in Strata. To stop it, switch off Bluetooth on the device or take the permission away from Strata.
 - **Permissions:** Android 12 and newer ask for "Nearby devices". Android 8 to 11 guard Bluetooth with the location permission, and location must be
   switched on for it to work; Strata never reads your location. iPhone, Mac, Windows and Linux ask for Bluetooth or have a switch for it in their settings.
 
@@ -44,6 +45,22 @@ This describes the Android app. The others work the same way, except where [the 
 - The password also protects Strata's files: without it, the key to them cannot be opened, not even by other programs in your account.
   It **cannot be reset**. The wallet's password is a separate one.
 - Phones have no lock of their own in Strata. Use the phone's screen lock.
+
+## AI assistant (Mac, Windows and Linux)
+
+[The README](../README.md#ai-assistant) says what it is and what to consider first. It is off until you switch it on.
+
+1. **Profile and settings, AI assistant**: switch it on. It belongs to the identity on screen; your others are not affected.
+2. Under **Chats it may see**, choose for each chat whether it can read, or read and reply. The same choice is in each chat's own details.
+3. To have it **answer by itself**, install [Claude Code](https://code.claude.com/docs) or [Codex](https://developers.openai.com/codex), sign in there once, and choose it here. Your plan's limits
+   with them apply. It waits about three seconds before it answers, and stays silent if you answer first. In a group it only speaks when someone writes `@ai` or `@` and your name.
+4. **Take calls too** makes it pick up after about six seconds if you do not. During a call, **Take over** gives it to you.
+5. Or press **Connect Claude** or **Connect ChatGPT**, restart that app, and tell it what to do, such as "Wait for messages in Strata and answer them until I am back". It works for as long as that
+   conversation goes on. Those apps may ask you before each action; you can allow Strata's tools there for good. Before Strata changes their settings file it keeps a copy next to it, ending in `.before-strata`.
+
+- It sends at most 20 messages in ten minutes to one chat, and never answers another AI that marks its messages as Strata does.
+- On Linux it speaks with `espeak-ng`, which the `.deb` brings along. With the AppImage, install it yourself.
+- It goes on while Strata is locked. Quit Strata, or switch the assistant off, to stop it.
 
 ## Sounds
 
@@ -81,27 +98,31 @@ be saved, it may be gone, and the warning says so.
   and finishes at the next start. It cannot promise that a storage chip keeps no old copy; without the keys, those are unreadable.
 
 ## Groups
-- Whoever makes a group is its admin, and can add people (who have accepted them), remove people, or make someone else admin:
-  tap the group's name, then a person. There is one admin at a time.
+- A group can have up to 100 people. Whoever makes it is its **owner**, and can make others **admins**: tap the group's name, then a person.
+- **Admins** can add people (who have accepted them) and remove them, and give the group tasks. **Only the owner** can appoint or remove admins, or hand the group over.
+  Two admins can make changes at the same moment without undoing each other.
 - **You are asked first.** When someone adds you, the group shows as an invitation with who is in it. Until you join, it does not ring, notify or fetch anything, and people in
   it whom you do not know cannot connect to you. They cannot see whether you joined except by you being there.
-- Anyone can leave at any time. If the admin leaves, whoever has been there longest takes over.
+- Anyone can leave at any time. If the owner leaves, an admin takes over, or whoever has been there longest.
 - New people see only what is said after they join. Removed people keep what they already have and get nothing more.
-- Changes come from the admin's phone, so someone who is offline learns of them when both are next connected. Until then
+- Changes come from the phone of whoever made them, so someone who is offline learns of them when both are next connected. Until then
   their phone may still send to a person who was removed.
+- **In a big group** your phone sends each message to everyone separately, and keeps a connection to everyone who is online. With many people that takes minutes, data and
+  battery, and a large file goes out once for each of them. Up to 16 people can talk in a call at once.
+- Everyone should have 0.10: older versions refuse groups of more than 16 and take changes only from the owner.
 
 ## Tasks
-- In a group, the **admin** adds tasks (**+**, then **Task**), with a deadline if wanted, and can change or delete them.
+- In a group, the **admins** add tasks (**+**, then **Task**), with a deadline if wanted, and can change or delete them.
   **Any member** can finish or reopen one; the chat says who did.
 - Everyone in the group gets a notification for a new task, a changed deadline and a finished task, and reminders a day before,
   an hour before and when the deadline passes. Finished tasks stop reminding.
-- If the admin changes, the tasks go with the role. New members get the existing tasks, without old notifications.
+- New members get the existing tasks, without old notifications.
 
 ## Calendar and meetings
 - The calendar button on the first screen shows meetings and deadlines from all chats of the current identity, and private entries
   that never leave the phone. The number on it counts what is overdue or on today.
 - Anyone can call a meeting in a group or with one person. People answer **Going** or **Not going**; if the time moves they are asked
-  again. Whoever called it, or the group's admin, can change or cancel it. From 15 minutes before, it offers to start the call.
+  again. Whoever called it, or an admin of the group, can change or cancel it. From 15 minutes before, it offers to start the call.
 - Reminders come an hour and ten minutes before, except to people who are not going. Times show in each phone's own time zone.
 - Each phone makes its own reminders, so they work without a connection. News of a change needs both phones connected, like messages.
 - Notifications never show names or titles. Some phones delay alarms from apps they put to sleep; exclude Strata from battery saving.
@@ -158,7 +179,7 @@ Tap your stone, then **Wallet**. Each identity can have its own, for Bitcoin, Et
 Hold a chat in the list, or tap the name inside it, then **Delete chat**. The messages, photos and files go; the person or
 group stays under **Everyone you know**, and the chat comes back when either of you says something new.
 To cut someone off, use **Block and delete** or **Leave group**. Blocking ends direct messages and calls. If you are both in a group, you still see each other's
-messages there until you leave it or, as its admin, remove them. Someone who still has your current invite can also tell when your device is nearby over Bluetooth; tick
+messages there until you leave it or, as an admin, remove them. Someone who still has your current invite can also tell when your device is nearby over Bluetooth; tick
 **Make a new invite too** to end that. If you blocked someone before 0.9.2 while sharing a group, Strata has changed your Bluetooth code once more by itself.
 
 ## Security design
@@ -190,13 +211,13 @@ messages there until you leave it or, as its admin, remove them. Someone who sti
 
 - **People within Bluetooth range** can tell that a device here runs Strata, and roughly how much it sends. They cannot tell whose it is or what it says.
   Your contacts can, and so can anyone who holds your current invite; **Make a new invite** ends that for the old one, and blocking someone changes the codes.
-  Someone nearby can also disturb the radio or flood it. If being noticed is a danger, turn the backup off.
+  Someone nearby can also disturb the radio or flood it. If being noticed is a danger, switch off Bluetooth on the device: Strata itself always takes part.
 - It has **not been independently audited**. Do not rely on it where a failure could endanger someone.
 - Someone who can watch large parts of the internet at once may connect people by timing, in spite of Tor.
 - A compromised or unlocked device, or a swapped invite if you skip the safety code.
 - Your internet provider or Wi-Fi owner can tell that you use Tor, but not that it is Strata or who you talk to.
 
 ## Limits
-Voice calls only, no video. Groups up to 16; a group message goes from the sender to each member, so both must be
+Voice calls only, no video. Groups up to 100; a group message goes from the sender to each member, so both must be
 online at some point together. Staying connected uses extra battery and some data.
 

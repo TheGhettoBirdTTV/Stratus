@@ -6,8 +6,9 @@ cd "$(dirname "$0")"
 rm -rf out/test && mkdir -p out/test
 T=$(mktemp -d /tmp/tn.XXXX)
 (cd native/net && CGO_ENABLED=0 go build -o "$T/net" .)
-javac -d out/test src/app/strata/core/*.java test/CoreTest.java test/SaveTest.java
+javac -d out/test src/app/strata/core/*.java test/CoreTest.java test/SaveTest.java test/GroupsTest.java
 java -cp out/test SaveTest
+java -cp out/test GroupsTest
 JAR=${ANDROID_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar}
 if [ -f "$JAR" ]; then
   javac -nowarn -d out/test -cp "$JAR" src/app/strata/core/*.java src/app/strata/android/Keys.java test/KeysTest.java

@@ -8,8 +8,9 @@ import (
 	"strings"
 )
 
-// A group's admin makes its tasks, and any member can finish one. Anyone can call a meeting; whoever called it, or the
-// admin, can change it. Each has one author at a time, so the highest version wins; answers are settled by mark.beats.
+// A group's admins make its tasks, and any member can finish one. Anyone can call a meeting; whoever called it, or an
+// admin, can change it. The highest version wins, or of two equal ones the same one everywhere (plan.beats); answers are
+// settled by mark.beats.
 
 const (
 	maxPlans, maxNotes       = 300, 1000
@@ -36,7 +37,7 @@ func (n *Node) active(p *plan) bool {
 
 func (n *Node) admin(chat string) bool {
 	g := n.groups.get(chat)
-	return g != nil && !g.Out && g.Admin == n.fp
+	return g != nil && !g.Out && g.admin(n.fp)
 }
 
 func (n *Node) canChange(p *plan) bool {
@@ -90,7 +91,7 @@ func (n *Node) savePlan(id, chat string, meeting bool, title, notes string, at i
 	var p *plan
 	if id == "" {
 		if !meeting && !n.admin(chat) {
-			fail("Only the group's admin can add tasks.")
+			fail("Only the group's admins can add tasks.")
 		}
 		p = &plan{ID: newID("p"), Chat: chat, Owner: n.fp, Meeting: meeting, Created: t, Marks: map[string]*mark{}}
 		if !n.active(p) {
@@ -138,7 +139,7 @@ func (n *Node) changeable(id string) *plan {
 		fail("That was deleted.")
 	}
 	if !n.canChange(p) {
-		fail(pick(p.Meeting, "Only whoever called it, or the admin, can change that.", "Only the group's admin can change tasks."))
+		fail(pick(p.Meeting, "Only whoever called it, or an admin, can change that.", "Only the group's admins can change tasks."))
 	}
 	return p
 }
@@ -253,12 +254,21 @@ func (n *Node) relayPlans(g *group, to string) {
 	}
 }
 
-// dropTasks: once someone else is admin, tasks from us are refused. Leave them to the new admin, who hears of them all first.
-func (n *Node) dropTasks(g *group, heir string) {
+// dropTasks: once we are no longer an admin, tasks from us are refused.
+func (n *Node) dropTasks(g *group) {
 	n.pending = filter(n.pending, func(w *pending) bool {
 		p := n.plans.get(planID(w.ID))
-		return p == nil || p.Chat != g.ID || !strings.Contains(w.ID, ".v") || w.Peer == heir || p.Meeting && p.Owner == n.fp
+		return p == nil || p.Chat != g.ID || !strings.Contains(w.ID, ".v") || p.Meeting && p.Owner == n.fp
 	})
+}
+
+// beats settles two changes that were made at the same moment.
+func (p *plan) beats(old *plan) bool {
+	if p.Version != old.Version || p.Gone != old.Gone {
+		return p.Version > old.Version || p.Version == old.Version && p.Gone
+	}
+	all := func(p *plan) string { return fmt.Sprintf("%020d %06d %s\n%s", p.At, p.Mins, p.Title, p.Notes) }
+	return all(p) > all(old)
 }
 
 func (n *Node) announce(news string) { n.announceNews(func() { n.events.plan(news) }) }
@@ -287,7 +297,7 @@ func (n *Node) acceptPlan(from *contact, id string, r *reader) bool {
 		return false
 	}
 	g := n.groups.get(gid)
-	boss := g != nil && g.Admin == from.FP
+	boss := g != nil && g.admin(from.FP)
 	old := n.plans.get(p.ID)
 	known := old != nil && old.Version > 0
 	if old != nil && old.Chat != chat || known && old.Meeting != p.Meeting {
@@ -322,7 +332,7 @@ func (n *Node) acceptPlan(from *contact, id string, r *reader) bool {
 			p.Marks[key] = m
 		}
 	}
-	if known && p.Version <= old.Version && !p.Gone {
+	if known && !p.beats(old) && !p.Gone {
 		n.save()
 		return true
 	}

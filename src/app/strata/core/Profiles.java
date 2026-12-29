@@ -250,7 +250,7 @@ public final class Profiles {
         if (!clean) throw new IllegalStateException("It is gone from Strata, but some of its files could not be deleted yet. Strata tries again the next time it starts.");
     }
 
-    // ---- the Bluetooth backup ----
+    // ---- the Bluetooth network ----
 
     private boolean mesh;
     private volatile String radioState = "";
@@ -262,11 +262,10 @@ public final class Profiles {
         listener.radio(mesh);
     }
 
-    /** Follows the setting, which is on unless the user turned it off. */
+    /** Always on: a network that is there in an emergency needs every device to help carry. */
     public synchronized void bluetooth() {
-        boolean on = !current.node.setting("bluetooth").equals("off");
-        if (on == mesh) return;
-        mesh = on;
+        if (mesh) return;
+        mesh = true;
         moveMesh();
     }
 
