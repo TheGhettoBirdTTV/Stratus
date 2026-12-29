@@ -3,7 +3,6 @@ import { createEngine } from './engine.js';
 const waiting = new Map();
 let count = 0;
 const engine = createEngine({
-  realMoney: REAL_MONEY,
   http: (url, method, body) => new Promise((ok, no) => { const id = String(++count); waiting.set(id, [ok, no]); Vault.http(id, url, method, body); }),
 });
 window.vault = {

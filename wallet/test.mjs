@@ -21,27 +21,27 @@ try {
   const w = await E('restore', { phrase: '  ' + std.toUpperCase().replace(/ /g, '   ') + '\n' });
   ok(w.pub.eth === '0x9858EfFD232B4033E47d90003D41EC34EcaEda94', 'Ethereum address matches other wallets');
   ok(w.pub.sol === 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk', 'Solana address matches other wallets');
-  const R = mk({ realMoney: true });
-  ok((await R('address', { coin: 'btc', net: 'real', pub: w.pub })).address === 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu', 'Bitcoin address matches the BIP84 standard');
-  ok((await E('address', { coin: 'btc', net: 'real', pub: w.pub })).error, 'this build refuses real money');
+  ok((await E('address', { coin: 'btc', net: 'real', pub: w.pub })).address === 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu', 'Bitcoin address matches the BIP84 standard');
+  ok(await bad('address', { coin: 'btc', net: 'test', pub: w.pub }, /no longer/) && await bad('address', { coin: 'btc', net: 'toString', pub: w.pub }, /Unknown/), 'test networks are gone');
   ok(await bad('restore', { phrase: std.replace('about', 'abuot') }, /abuot/) && await bad('restore', { phrase: std.replace('about', 'abandon') }, /order/) && await bad('restore', { phrase: 'one two' }, /12 or 24/), 'mistyped phrases explained');
   const a = await E('create'), b = await E('create');
   ok(a.secret.split(' ').length === 12 && a.secret !== b.secret && !JSON.stringify(a.pub).includes(a.secret.split(' ')[0] + ' '), 'new wallets are random');
   // ---- addresses ----
-  const pubB = b.pub, base = { net: 'test', pub: a.pub }, addrB = {}, addrA = {};
-  for (const coin of ['btc', 'eth', 'sol']) { addrB[coin] = (await E('address', { coin, net: 'test', pub: pubB })).address; addrA[coin] = (await E('address', { coin, ...base })).address; }
-  ok(await bad('check', { coin: 'btc', net: 'test', to: PAY_TO.btc }, /real Bitcoin/) && await bad('check', { coin: 'btc', net: 'test', to: addrB.btc.slice(0, -1) + (addrB.btc.endsWith('q') ? 'p' : 'q') }, /typing/) &&
-    await bad('check', { coin: 'eth', net: 'test', to: PAY_TO.eth.replace('a077F', 'a077f') }, /typing/) && await bad('check', { coin: 'sol', net: 'test', to: 'hello' }, /typing/) && await bad('check', { coin: 'eth', net: 'test', to: '0x' + '0'.repeat(40) }, /nobody/), 'wrong and mistyped addresses refused');
-  ok((await E('check', { coin: 'btc', net: 'test', to: 'bitcoin:' + addrB.btc.toUpperCase() + '?amount=1' })).address === addrB.btc, 'payment links understood');
+  const pubB = b.pub, base = { net: 'real', pub: a.pub }, addrB = {}, addrA = {};
+  for (const coin of ['btc', 'eth', 'sol']) { addrB[coin] = (await E('address', { coin, net: 'real', pub: pubB })).address; addrA[coin] = (await E('address', { coin, ...base })).address; }
+  ok(await bad('check', { coin: 'btc', net: 'real', to: btc.Address(btc.TEST_NETWORK).encode(btc.Address(btc.NETWORK).decode(PAY_TO.btc)) }, /test coins/) && await bad('check', { coin: 'btc', net: 'real', to: addrB.btc.slice(0, -1) + (addrB.btc.endsWith('q') ? 'p' : 'q') }, /typing/) &&
+    await bad('check', { coin: 'eth', net: 'real', to: PAY_TO.eth.replace('a077F', 'a077f') }, /typing/) && await bad('check', { coin: 'sol', net: 'real', to: 'hello' }, /typing/) && await bad('check', { coin: 'eth', net: 'real', to: '0x' + '0'.repeat(40) }, /nobody/), 'wrong and mistyped addresses refused');
+  ok((await E('check', { coin: 'btc', net: 'real', to: 'bitcoin:' + addrB.btc.toUpperCase() + '?amount=1' })).address === addrB.btc, 'payment links understood');
   // ---- gifts to the fee address ----
   const gifts = await E('support', {});
-  ok(Object.keys(gifts).every((c) => gifts[c].real === PAY_TO[c]) && gifts.btc.test !== PAY_TO.btc && gifts.sol.test === PAY_TO.sol, 'support page shows your three addresses');
+  ok(Object.keys(gifts).every((c) => gifts[c].real === PAY_TO[c]), 'support page shows your three addresses');
   // ---- Bitcoin ----
-  const feeBtc = btc.Address(btc.TEST_NETWORK).encode(btc.Address(btc.NETWORK).decode(PAY_TO.btc)), script = (x) => hex.encode(btc.OutScript.encode(btc.Address(btc.TEST_NETWORK).decode(x)));
+  const feeBtc = PAY_TO.btc, script = (x) => hex.encode(btc.OutScript.encode(btc.Address(btc.NETWORK).decode(x)));
   ok(await bad('quote', { ...base, coin: 'btc', to: addrB.btc, amount: '0.001' }, /do not have/), 'cannot spend nothing');
   await chain('fund_btc', addrA.btc, 300000); await chain('fund_btc', addrA.btc, 500000);
   let q = await E('quote', { ...base, coin: 'btc', to: addrB.btc, amount: '400', inDollars: true });
   ok(!q.error && q.amount.coin === '0.00444444' && q.rate === .5 && q.service.coin === '0.00002222' && q.gets.coin === '0.00442222', `$400 of Bitcoin: ${q.gets.coin} arrives, ${q.service.coin} fee`);
+  ok(q.prompt.startsWith('Pay 0.00442222 BTC ($398.00) to ' + addrB.btc + '. In total, up to 0.0044') && q.prompt.includes('leaves your wallet'), 'the confirmation names what arrives, who gets it and what it costs in all: ' + q.prompt);
   let s = await E('sign', { id: q.id }, a.secret), r = await E('broadcast', s);
   let last = await chain('get', 'last_btc'), out = Object.fromEntries(last.outs);
   ok(r.state === 'sent' && out[script(addrB.btc)] === 442222 && out[script(feeBtc)] === 2222 && last.outs.length === 3, 'accepted by Bitcoin Core: recipient, your fee address and change are exact');
@@ -57,8 +57,8 @@ try {
   await chain('set', 'lie', 99999999); ok(await bad('quote', { ...base, coin: 'btc', to: addrB.btc, amount: '0.5', btcState: st }, /wrong information/), 'a server lying about coin values is caught'); await chain('set', 'lie', null);
   q = await E('quote', { ...base, coin: 'btc', to: addrB.btc, amount: 'all', btcState: st }); await E('broadcast', await E('sign', { id: q.id }, a.secret)); await chain('mine_btc');
   o = await E('overview', { ...base, btcState: st }); ok(o.btc.balance === '0', 'send everything leaves nothing');
-  const again = await E('restore', { phrase: b.secret }), ob = await E('overview', { net: 'test', pub: again.pub }); ok(ob.btc.units === undefined && Number(ob.btc.balance) > .0044, 'a restored wallet finds its Bitcoin');
-  await chain('fund_btc', addrA.btc, 100000); q = await E('quote', { ...base, coin: 'btc', to: gifts.btc.test, amount: '0.0005', btcState: st }); r = await E('broadcast', await E('sign', { id: q.id }, a.secret)); last = await chain('get', 'last_btc');
+  const again = await E('restore', { phrase: b.secret }), ob = await E('overview', { net: 'real', pub: again.pub }); ok(ob.btc.units === undefined && Number(ob.btc.balance) > .0044, 'a restored wallet finds its Bitcoin');
+  await chain('fund_btc', addrA.btc, 100000); q = await E('quote', { ...base, coin: 'btc', to: gifts.btc.real, amount: '0.0005', btcState: st }); r = await E('broadcast', await E('sign', { id: q.id }, a.secret)); last = await chain('get', 'last_btc');
   ok(r.state === 'sent' && q.waived === 'support' && q.gets.coin === '0.0005' && Object.fromEntries(last.outs)[script(feeBtc)] === 50000 && last.outs.length === 2, 'a Bitcoin gift arrives whole, without a service fee'); await chain('mine_btc');
   // ---- Ethereum ----
   await chain('fund_eth', addrA.eth, 1);

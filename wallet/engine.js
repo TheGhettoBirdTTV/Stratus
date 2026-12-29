@@ -33,11 +33,6 @@ export function serviceFee(coin, amount, price) {
 // Both explorers' own Tor addresses: their ordinary ones turn Tor users away. An onion address is itself the proof of who answers.
 const MEMPOOL = 'http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion', BLOCKSTREAM = 'http://explorerzydxu5ecjrkwceayqybizmpjjznk5izmitf2modhcusuqlid.onion';
 export const NETS = {
-  test: {
-    btc: { urls: [MEMPOOL + '/signet/api', BLOCKSTREAM + '/signet/api'], net: btc.TEST_NETWORK, path: "m/84'/1'/0'" },
-    eth: { urls: ['https://ethereum-sepolia-rpc.publicnode.com', 'https://sepolia.drpc.org'], chain: 11155111n },
-    sol: { urls: ['https://api.devnet.solana.com'], genesis: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG' },
-  },
   real: {
     btc: { urls: [MEMPOOL + '/api', BLOCKSTREAM + '/api', 'https://blockstream.info/api'], net: btc.NETWORK, path: "m/84'/0'/0'" },
     eth: { urls: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'], chain: 1n },
@@ -53,12 +48,11 @@ const PRICES = [
 export class Problem extends Error {}  // something to tell the user, in plain words
 const say = (text) => { throw new Problem(text); };
 
-export function createEngine({ http, realMoney = false, now = Date.now, pause = (ms) => new Promise((ok) => setTimeout(ok, ms)) }) {
+export function createEngine({ http, now = Date.now, pause = (ms) => new Promise((ok) => setTimeout(ok, ms)) }) {
   const quotes = new Map(), prices = {};
 
   function net(name) {
-    if (name === 'real' && !realMoney) say('This version of Strata only handles test coins.');
-    return NETS[name] || say('Unknown network.');
+    return Object.prototype.hasOwnProperty.call(NETS, name) ? NETS[name] : say(name === 'test' ? 'That was made with test coins, which Strata no longer uses.' : 'Unknown network.');
   }
 
   // ---- fetching ----
@@ -122,7 +116,7 @@ export function createEngine({ http, realMoney = false, now = Date.now, pause = 
   }
   function publicSide(phrase) {
     const k = keys(phrase);
-    return { v: 1, btc: { test: k.btc('test').publicExtendedKey, real: k.btc('real').publicExtendedKey }, eth: ethAddr.fromPrivateKey(k.eth), sol: sol.getAddress(k.sol) };
+    return { v: 1, btc: { real: k.btc('real').publicExtendedKey }, eth: ethAddr.fromPrivateKey(k.eth), sol: sol.getAddress(k.sol) };
   }
   const clean = (p) => p.normalize('NFKD').toLowerCase().trim().split(/\s+/).join(' ');
 
@@ -139,8 +133,8 @@ export function createEngine({ http, realMoney = false, now = Date.now, pause = 
       if (/^(bc1|tb1)/i.test(a)) a = a.toLowerCase();
       try { const script = btc.OutScript.encode(btc.Address(c.net).decode(a)); return { address: a, script }; } catch (e) { }
       let other = false;
-      try { btc.Address(name === 'test' ? btc.NETWORK : btc.TEST_NETWORK).decode(a); other = true; } catch (e) { }
-      say(other ? (name === 'test' ? 'That is a real Bitcoin address. Test coins need an address that starts with tb1.' : 'That is a test address.') : 'That is not a Bitcoin address. Check it for typing mistakes.');
+      try { btc.Address(btc.TEST_NETWORK).decode(a); other = true; } catch (e) { }
+      say(other ? 'That is an address for test coins, not for Bitcoin.' : 'That is not a Bitcoin address. Check it for typing mistakes.');
     }
     if (coin === 'eth') {
       if (!/^0x[0-9a-fA-F]{40}$/.test(a) || !ethAddr.isValid(a)) say('That is not an Ethereum address. Check it for typing mistakes.');
@@ -153,11 +147,7 @@ export function createEngine({ http, realMoney = false, now = Date.now, pause = 
     if (!sol.isOnCurve(a)) say('That Solana address belongs to a program, not a person. Ask for their wallet address.');
     return { address: a };
   }
-  /** The fee address as it is written on the chosen network. Same owner, same key. */
-  function feeAddress(coin, name) {
-    if (coin !== 'btc' || name === 'real') return destination(coin, name, PAY_TO[coin]);
-    return destination('btc', name, btc.Address(btc.TEST_NETWORK).encode(btc.Address(btc.NETWORK).decode(PAY_TO.btc)));
-  }
+  const feeAddress = (coin, name) => destination(coin, name, PAY_TO[coin]);
 
   /** Gifts to the fee address itself carry no fee. */
   function feeOn(coin, name, to, amount, usd) {
@@ -381,7 +371,7 @@ export function createEngine({ http, realMoney = false, now = Date.now, pause = 
       return out;
     },
     address({ coin, net: name, pub, btcState }) { return { address: coin === 'btc' ? btcAddress(net(name).btc, pub.btc[name], 0, (btcState && btcState.r) || 0).address : (net(name), pub[coin]) }; },
-    support() { return Object.fromEntries(['btc', 'eth', 'sol'].map((c) => [c, { real: PAY_TO[c], test: feeAddress(c, 'test').address }])); },
+    support() { return Object.fromEntries(['btc', 'eth', 'sol'].map((c) => [c, { real: PAY_TO[c] }])); },
     check({ coin, net: name, to }) { return { address: destination(coin, name, to).address }; },
     async price({ coin }) { return { price: Number(await price(coin)) / 1e6 }; },
     /** amount in coins, or dollars with inDollars, or "all". What this returns is exactly what gets signed. */
@@ -398,7 +388,10 @@ export function createEngine({ http, realMoney = false, now = Date.now, pause = 
       quotes.clear();
       quotes.set(id, q);
       const show = (u) => ({ coin: format(coin, u), usd: cents(coin, u, usd) });
-      return { id, coin, net: name, to: dest.address, amount: show(q.amount), service: show(q.service), rate: Number(q.rate) / 100, waived: q.waived, gets: show(q.gets), network: show(q.likely || q.network), networkMost: show(q.network), total: show(q.total), price: Number(usd) / 1e6, btcState: q.state };
+      // The app itself shows this when it asks for the password or screen lock, so that no screen can claim something else.
+      const money = (u) => format(coin, u) + ' ' + coin.toUpperCase() + (usd ? ' ($' + cents(coin, u, usd).toFixed(2) + ')' : '');
+      const prompt = 'Pay ' + money(q.gets) + ' to ' + dest.address + '. In total, up to ' + money(q.total) + ' leaves your wallet, fees included.';
+      return { id, prompt, coin, net: name, to: dest.address, amount: show(q.amount), service: show(q.service), rate: Number(q.rate) / 100, waived: q.waived, gets: show(q.gets), network: show(q.likely || q.network), networkMost: show(q.network), total: show(q.total), price: Number(usd) / 1e6, btcState: q.state };
     },
     async sign({ id }, secret) {
       const q = quotes.get(id);

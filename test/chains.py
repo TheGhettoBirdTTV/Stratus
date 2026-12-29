@@ -15,7 +15,7 @@ class Chains:
     price = dict(btc=90000.0, eth=3000.0, sol=150.0)
     def __init__(s):
         s.txs, s.utxo, s.lie, s.down, s.log = {}, {}, None, set(), []
-        be = PyEVMBackend(); be.chain.chain_id = 11155111; type(be.chain).chain_id = 11155111
+        be = PyEVMBackend(); be.chain.chain_id = 1; type(be.chain).chain_id = 1
         s.eth = EthereumTester(be); s.rich = s.eth.get_accounts()[0]; s.ethtx = {}
         s.svm = LiteSVM(); s.soltx = {}
     # ---- Bitcoin ----
@@ -71,7 +71,7 @@ class Chains:
     # ---- Ethereum ----
     def fund_eth(s, a, eth): s.eth.send_transaction(dict(**{"from": s.rich}, to=a, value=int(eth * 10**18), gas=21000, max_fee_per_gas=10**10, max_priority_fee_per_gas=10**9)); s.eth.mine_block()
     def _eth(s, m, p):
-        if m == "eth_chainId": return hex(11155111)
+        if m == "eth_chainId": return hex(1)
         if m == "eth_getBalance": return hex(s.eth.get_balance(p[0]))
         if m == "eth_getTransactionCount": return hex(s.eth.get_nonce(p[0]))
         if m == "eth_getCode": return "0x"
@@ -87,7 +87,7 @@ class Chains:
     def fund_sol(s, a, sol): s.svm.airdrop(Pubkey.from_string(a), int(sol * 10**9))
     def sol_balance(s, a): return s.svm.get_balance(Pubkey.from_string(a)) or 0
     def _sol(s, m, p):
-        if m == "getGenesisHash": return "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"
+        if m == "getGenesisHash": return "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
         if m == "getBalance": return dict(value=s.sol_balance(p[0]))
         if m == "getMinimumBalanceForRentExemption": return s.svm.minimum_balance_for_rent_exemption(p[0])
         if m == "getLatestBlockhash": return dict(value=dict(blockhash=str(s.svm.latest_blockhash())))
@@ -105,8 +105,8 @@ class Chains:
         if "coinbase" in host: c = url.split("/")[5][:3].lower(); return 200, json.dumps(dict(data=dict(amount=str(s.price[c]))))
         if "kraken" in host: c = dict(XBTUSD="btc", ETHUSD="eth", SOLUSD="sol")[url.split("=")[1]]; return 200, json.dumps(dict(error=[], result=dict(X=dict(c=[str(s.price[c] * 1.001), "1"]))))
         if "coingecko" in host: c = url.split("=")[-1]; return 200, json.dumps({c: dict(usd=s.price[dict(bitcoin="btc", ethereum="eth", solana="sol")[c]] * .999)})
-        if "/signet/api" in url:
-            st, r = s._btc(url.split("/signet/api")[1], method, body); return st, r if isinstance(r, str) else json.dumps(r)
+        if host.endswith(".onion") or host == "blockstream.info":
+            st, r = s._btc(url.split("/api", 1)[1], method, body); return st, r if isinstance(r, str) else json.dumps(r)
         q = json.loads(body)
         try: r = (s._sol if "solana" in host else s._eth)(q["method"], q["params"]); return 200, json.dumps(dict(jsonrpc="2.0", id=1, result=r))
         except Exception as e: return 200, json.dumps(dict(jsonrpc="2.0", id=1, error=dict(code=-32000, message=str(e))))
@@ -117,7 +117,7 @@ def https(chains, directory, port=443):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
-    hosts = re.findall(r'"([a-z0-9.-]+)": true', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../native/net/transport/http.go")).read())
+    hosts = re.findall(r'"([a-z0-9.-]+)": +true', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../native/net/transport/http.go")).read())
     key, name, now = ec.generate_private_key(ec.SECP256R1()), x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test")]), datetime.datetime.now(datetime.timezone.utc)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1).not_valid_before(now - datetime.timedelta(1)).not_valid_after(now + datetime.timedelta(9))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in hosts if not h.endswith(".onion")]), False).add_extension(x509.BasicConstraints(True, None), True).sign(key, hashes.SHA256()))

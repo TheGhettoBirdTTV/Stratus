@@ -20,10 +20,10 @@ import (
 var walletHosts = map[string]bool{
 	"mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion": true,
 	"explorerzydxu5ecjrkwceayqybizmpjjznk5izmitf2modhcusuqlid.onion": true, "blockstream.info": true,
-	"ethereum-rpc.publicnode.com": true, "ethereum-sepolia-rpc.publicnode.com": true, "solana-rpc.publicnode.com": true,
-	"eth.drpc.org": true, "sepolia.drpc.org": true,
-	"api.devnet.solana.com": true, "api.mainnet-beta.solana.com": true,
-	"api.coinbase.com": true, "api.kraken.com": true, "api.coingecko.com": true,
+	"ethereum-rpc.publicnode.com": true, "solana-rpc.publicnode.com": true,
+	"eth.drpc.org":                true,
+	"api.mainnet-beta.solana.com": true,
+	"api.coinbase.com":            true, "api.kraken.com": true, "api.coingecko.com": true,
 }
 
 //go:embed roots.pem

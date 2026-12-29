@@ -249,9 +249,9 @@ func TestLive(t *testing.T) {
 	eth, sol := `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}`, `{"jsonrpc":"2.0","id":1,"method":"getGenesisHash","params":[]}`
 	var wait sync.WaitGroup
 	for _, q := range [][3]string{
-		{"GET", "http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion/signet/api/v1/fees/recommended", ""}, {"GET", "http://explorerzydxu5ecjrkwceayqybizmpjjznk5izmitf2modhcusuqlid.onion/signet/api/fee-estimates", ""}, {"GET", "http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion/api/v1/fees/recommended", ""}, {"GET", "http://explorerzydxu5ecjrkwceayqybizmpjjznk5izmitf2modhcusuqlid.onion/api/blocks/tip/height", ""}, {"GET", "https://blockstream.info/api/blocks/tip/height", ""},
-		{"POST", "https://ethereum-sepolia-rpc.publicnode.com", eth}, {"POST", "https://sepolia.drpc.org", eth}, {"POST", "https://ethereum-rpc.publicnode.com", eth}, {"POST", "https://eth.drpc.org", eth},
-		{"POST", "https://api.devnet.solana.com", sol}, {"POST", "https://api.mainnet-beta.solana.com", sol}, {"POST", "https://solana-rpc.publicnode.com", sol},
+		{"GET", "http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion/api/v1/fees/recommended", ""}, {"GET", "http://explorerzydxu5ecjrkwceayqybizmpjjznk5izmitf2modhcusuqlid.onion/api/blocks/tip/height", ""}, {"GET", "https://blockstream.info/api/blocks/tip/height", ""},
+		{"POST", "https://ethereum-rpc.publicnode.com", eth}, {"POST", "https://eth.drpc.org", eth},
+		{"POST", "https://api.mainnet-beta.solana.com", sol}, {"POST", "https://solana-rpc.publicnode.com", sol},
 		{"GET", "https://api.coinbase.com/v2/prices/BTC-USD/spot", ""}, {"GET", "https://api.kraken.com/0/public/Ticker?pair=XBTUSD", ""}, {"GET", "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd", ""},
 	} {
 		wait.Add(1)
@@ -266,4 +266,46 @@ func TestLive(t *testing.T) {
 		}()
 	}
 	wait.Wait()
+}
+
+// Strict TLS for peers must not come at the price of the wallet's HTTPS, which uses the same library: it has to reach
+// ordinary servers, and refuse old versions and certificates that nobody vouches for. Runs on each processor we ship for.
+func TestWalletTLS(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	try := func(name string, server, client func(*tls.Config)) (tls.ConnectionState, error) {
+		s := &tls.Config{Certificates: srv.TLS.Certificates}
+		c := &tls.Config{RootCAs: pool, ServerName: name}
+		server(s)
+		client(c)
+		cs, err, _ := handshake(c, s)
+		return cs, err
+	}
+	same := func(*tls.Config) {}
+	cs, err := try("example.com", same, same)
+	if err != nil || cs.Version != tls.VersionTLS13 || cs.CipherSuite != tls.TLS_AES_256_GCM_SHA384 {
+		t.Fatal(err, tls.VersionName(cs.Version), tls.CipherSuiteName(cs.CipherSuite))
+	}
+	if cs, err = try("example.com", func(c *tls.Config) { c.MaxVersion = tls.VersionTLS12 }, same); err != nil || cs.Version != tls.VersionTLS12 {
+		t.Fatal("a server without TLS 1.3", err)
+	}
+	if _, err = try("example.com", func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.X25519} }, same); err != nil {
+		t.Fatal("a server without post-quantum keys", err)
+	}
+	for what, change := range map[string]func(*tls.Config){
+		"another name":        func(c *tls.Config) { c.ServerName = "other.example" },
+		"an unknown issuer":   func(c *tls.Config) { c.RootCAs = x509.NewCertPool() },
+		"our own list of CAs": func(c *tls.Config) { p := x509.NewCertPool(); p.AppendCertsFromPEM(mozilla); c.RootCAs = p },
+	} {
+		if _, err := try("example.com", same, change); err == nil {
+			t.Fatal("accepted", what)
+		}
+	}
+	if _, err := try("example.com", func(c *tls.Config) { c.MinVersion, c.MaxVersion = tls.VersionTLS10, tls.VersionTLS11 }, same); err == nil {
+		t.Fatal("accepted TLS 1.1")
+	}
 }

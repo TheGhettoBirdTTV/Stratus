@@ -35,7 +35,7 @@ for n, rc in nodes:
 try:
     time.sleep(45)  # let the relays agree on a few maps of the network before anyone uses it
     # The wallet's servers are played by test/chains.py on this machine; it is still reached through an exit relay.
-    hosts = re.findall(r'"([a-z0-9.-]+)": true', open(os.path.dirname(os.path.abspath(__file__)) + "/../native/net/transport/http.go").read())
+    hosts = re.findall(r'"([a-z0-9.-]+)": +true', open(os.path.dirname(os.path.abspath(__file__)) + "/../native/net/transport/http.go").read())
     open(d + "/client.conf", "w").write(common + "".join(f"MapAddress {h} 127.0.0.1\n" for h in hosts))
     while all(p.poll() is None for p in ps): time.sleep(1)
     print("a node exited", file=sys.stderr)
