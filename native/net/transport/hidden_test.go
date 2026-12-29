@@ -126,12 +126,19 @@ func TestIdleConnections(t *testing.T) {
 			}
 		}
 	}
+	// Macs refuse at once while many are waiting to be picked up, where Linux waits a moment.
+	reach := func(n int) net.Conn {
+		for end := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if c, err := net.Dial("unix", path); err == nil {
+				return c
+			} else if time.Now().After(end) {
+				t.Fatal("after ", n, " more: ", err)
+			}
+		}
+	}
 	for _, n := range []int{16, 40, 200} {
 		hold(n)
-		c, err := net.Dial("unix", path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		c := reach(n)
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		if err := tls.Client(c, a.tlsConfig(&bf)).Handshake(); err != nil {
 			t.Fatalf("kept out by %d idle connections: %v", len(idle), err)
@@ -139,7 +146,7 @@ func TestIdleConnections(t *testing.T) {
 		c.Close()
 	}
 	// Someone in the middle of a real, slow greeting is not the one to make room.
-	c, _ := net.Dial("unix", path)
+	c := reach(0)
 	defer c.Close()
 	slow := &halting{Conn: c, resume: make(chan struct{})}
 	done := make(chan error, 1)

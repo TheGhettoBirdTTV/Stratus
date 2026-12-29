@@ -169,7 +169,7 @@ jobs:
         if: matrix.arch == 'x64'
         run: |
           for i in ubuntu:22.04 debian:12; do
-            docker run --rm -v "$PWD/desktop/dist:/d:ro" $i bash -ec 'apt-get update -q >/dev/null; apt-get install -yq /d/Strata-linux.deb >/dev/null 2>&1; cd /opt/Strata; for f in strata resources/bin/tor/tor; do ! LD_LIBRARY_PATH=resources/bin/tor ldd $f | grep "not found"; done; LD_LIBRARY_PATH=resources/bin/tor resources/bin/tor/tor --version | head -1; echo off | resources/bin/strata-ble; ./strata --no-sandbox --version'
+            docker run --rm -v "$PWD/desktop/dist:/d:ro" $i bash -ec 'apt-get update -q >/dev/null; apt-get install -yq /d/Strata-linux.deb >/dev/null 2>&1; cd /opt/Strata; for f in strata resources/bin/tor/tor; do ! LD_LIBRARY_PATH=resources/bin/tor ldd $f | grep "not found"; done; LD_LIBRARY_PATH=resources/bin/tor resources/bin/tor/tor --version | head -1; echo off | resources/bin/strata-ble; apt-get install -yq xvfb >/dev/null 2>&1; c=0; timeout 20 xvfb-run -a ./strata --no-sandbox >/tmp/said 2>&1 || c=$?; [ $c = 124 ] || { cat /tmp/said; exit 1; }; echo "it opens and stays open"'
           done
       - name: Bluetooth between two virtual adapters, through the real BlueZ and kernel
         if: matrix.arch == 'x64'
