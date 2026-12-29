@@ -96,6 +96,7 @@ jobs:
             export APP="$(cygpath -w "$PWD/dist-test/win-unpacked/Strata.exe")"
           else
             export APP="$PWD/dist-test/mac-universal/Strata.app/Contents/MacOS/Strata"; tar -czf testable.tgz -C dist-test mac-universal
+            security delete-generic-password -s "Strata Safe Storage" >/dev/null 2>&1 || true  # made by the other build; the Keychain would ask, and nobody is here to answer
           fi
           node test-lock.mjs shots
           node test.mjs shots || node test.mjs shots
@@ -122,6 +123,7 @@ jobs:
         run: |
           hdiutil attach -nobrowse -mountpoint /tmp/strata "$(find got -name Strata-mac.dmg)" && cp -R /tmp/strata/Strata.app "$RUNNER_TEMP/"
           cd desktop && npm ci && node test-hardened.mjs "$RUNNER_TEMP/Strata.app/Contents/MacOS/Strata"
+          security delete-generic-password -s "Strata Safe Storage" >/dev/null 2>&1 || true  # made by the other build; the Keychain would ask, and nobody is here to answer
           tar -xzf ../testable/testable.tgz -C "$RUNNER_TEMP" && export APP="$RUNNER_TEMP/mac-universal/Strata.app/Contents/MacOS/Strata"
           node test.mjs shots || node test.mjs shots
         timeout-minutes: 30

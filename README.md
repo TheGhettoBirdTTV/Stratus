@@ -31,7 +31,7 @@ For **Android, iPhone, Mac, Windows and Linux**, and all of them talk to each ot
 |---|---|
 | **Android** 8 or newer | Open the file and tap **Install**. The first time, Android asks you to allow installing from your browser |
 | **Windows** 10 or 11 | Open the file. Strata installs and starts by itself. Windows warns about it first, see below |
-| **Mac**, Apple or Intel chip | Open the file and drag Strata to Applications. macOS stops it the first time, see below |
+| **Mac**, Apple or Intel chip | Open the file and drag Strata to Applications. macOS stops it the first time, see below. After an update, the Keychain asks once whether Strata may use its own key: that is expected, because the builds have no Apple certificate |
 | **Linux**: Ubuntu 22.04, Debian 12, Mint 21 or newer | Open the `.deb` and choose **Install**. If nothing offers to, run `sudo apt install ./Strata-linux.deb` in the folder it is in |
 | **Other Linux** | Use the AppImage: [AppImage](https://github.com/TheGhettoBirdTTV/Stratus/releases/latest/download/Strata-linux.AppImage), [ARM .deb](https://github.com/TheGhettoBirdTTV/Stratus/releases/latest/download/Strata-linux-arm64.deb), [ARM AppImage](https://github.com/TheGhettoBirdTTV/Stratus/releases/latest/download/Strata-linux-arm64.AppImage). Allow it to run (**Properties, Executable as program**, or `chmod +x`) and open it. It adds itself to the menu. On Ubuntu 24.04 and newer take the `.deb` instead, because there an AppImage has to run without the browser engine's extra protection |
 | **iPhone**, iOS 17 or newer | Not directly installable yet. See [below](#iphone) |
