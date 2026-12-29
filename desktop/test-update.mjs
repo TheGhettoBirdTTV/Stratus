@@ -66,6 +66,6 @@ if (process.platform === 'darwin') {
     ok(execFileSync('dpkg-query', ['-W', '-f', '${Version}', 'strata'], { encoding: 'utf8' }) === version, 'the checked one is installed');
   }
 }
-fs.rmSync(room, { recursive: true, force: true });
+try { fs.rmSync(room, { recursive: true, force: true, maxRetries: 10, retryDelay: 1000 }); } catch (e) { /* Windows: the installer may still be ending */ }
 console.log('\nThe update takes its place.');
 process.exit(0);
