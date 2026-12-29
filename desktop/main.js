@@ -76,23 +76,23 @@ async function lockSettings(what) {
 
 // ---- new versions of Strata: the core finds, checks and fetches them, and they are put in place when Strata ends ----
 const updater = require('./update')({ exe: process.execPath, appimage: process.env.APPIMAGE });
-let fetched, last, leaving = false;  // what is here and checked; the last step; whether the computer is shutting down
+let fetched, making, back = false, leaving = false;  // what is here and checked; its preparation; whether to open again; whether nothing is left to do
+const make = () => making = making || updater.prepare(fetched.path, fetched.version).catch((e) => { making = null; throw e; });
 /** Someone pressed the button: now, and open the new version afterwards. */
 async function installNow(m) {
-  if (last || installNow.busy) return;
-  installNow.busy = true;
-  try { const place = await updater.prepare(m.path, m.version); last = () => place(true); app.quit(); } catch (e) {
+  if (making) return;
+  fetched = m;
+  try { await make(); back = true; app.quit(); } catch (e) {
     if (e.code === 126 || e.code === 127 && /dismissed|authori/i.test(e.message)) say('Not installed. It stays here for when you want it.');
     else { shell.openPath(m.path); say(MAC ? 'Strata could not replace itself. Drag the new one into your Applications folder.' : 'Strata could not install it by itself, so the installer was opened.'); }
   }
-  installNow.busy = false;
 }
 /** Otherwise it happens unnoticed when Strata is closed, unless the system wants a password for it. */
 app.on('will-quit', (e) => {
-  if (leaving || !last && (!fetched || updater.kind === 'deb')) return;
+  if (leaving || !making && (!fetched || updater.kind === 'deb')) return;
   e.preventDefault();
-  const go = last || (async () => (await updater.prepare(fetched.path, fetched.version))(false)), gone = !core || core.exitCode !== null ? null : new Promise((ok) => { core.once('exit', ok); setTimeout(ok, 15000); });
-  Promise.resolve(gone).then(go).catch(() => {}).then(() => { leaving = true; app.quit(); });
+  const go = async () => (await make())(back), gone = !core || core.exitCode !== null ? null : new Promise((ok) => { core.once('exit', ok); setTimeout(ok, 15000); });
+  Promise.resolve(gone).then(go).catch(() => { if (back) app.relaunch(); }).then(() => { leaving = true; app.quit(); });
 });
 
 function startCore(key) {
@@ -331,7 +331,7 @@ if (LINUX) integrate();
 app.setAsDefaultProtocolClient('strata');
 
 // ---- life ----
-app.on('second-instance', (e, argv) => argv.includes('--quit') ? app.quit() : invited(argv.find((a) => a.startsWith('strata:'))));
+app.on('second-instance', (e, argv) => quitting ? back = back || !argv.includes('--quit') : argv.includes('--quit') ? app.quit() : invited(argv.find((a) => a.startsWith('strata:'))));
 app.on('open-url', (e, url) => { e.preventDefault(); if (app.isReady()) invited(url); else invite = url; });
 app.on('activate', () => { if (core) openWindow(); });
 app.on('window-all-closed', () => {});

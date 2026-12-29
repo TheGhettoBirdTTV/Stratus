@@ -18,8 +18,9 @@ const processes = () => process.platform === 'win32' ? execFileSync('tasklist', 
 if (process.platform === 'darwin') {
   const app = path.join(room, 'Strata.app'), exe = path.join(app, 'Contents', 'MacOS', 'Strata'), mark = path.join(app, 'Contents', 'old'), u = make({ exe });
   ok(u.file === 'Strata-mac.dmg', 'a Mac gets the disk image');
-  const dmg = fetched(u.file), disk = path.join(room, 'disk');
-  execFileSync('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', disk, dmg]); execFileSync('ditto', [path.join(disk, 'Strata.app'), app]); execFileSync('hdiutil', ['detach', disk]);
+  // Not taken from the disk image: the first one that is opened starts a helper, and the update has to cope with that.
+  const dmg = fetched(u.file);
+  execFileSync('ditto', [path.join(dist, 'mac-universal', 'Strata.app'), app]);
   fs.writeFileSync(mark, '');
   ok(await fails(() => u.prepare(dmg, '9.9.9')) && fs.existsSync(mark) && fs.readdirSync(room).every((n) => !n.startsWith('.Strata')), 'a disk image with another version is refused, and nothing is left behind');
   const broken = path.join(room, 'broken.dmg'); fs.writeFileSync(broken, 'no');

@@ -9,13 +9,17 @@ module.exports = ({ exe, appimage, platform = process.platform, arch = process.a
   const kind = platform === 'win32' ? 'win' : platform === 'darwin' ? 'mac' : appimage ? 'appimage' : exe.startsWith('/opt/') ? 'deb' : '';
   const file = { win: 'Strata-windows-setup.exe', mac: 'Strata-mac.dmg', appimage: `Strata-linux${arch === 'arm64' ? '-arm64' : ''}.AppImage`, deb: `Strata-linux${arch === 'arm64' ? '-arm64' : ''}.deb` }[kind] || '';
 
-  const run = (cmd, args, env) => new Promise((ok, no) => {
-    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } });
+  const run = (cmd, args, patience = 180000) => new Promise((ok, no) => {
+    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let said = '', out = '';
     p.stdout.on('data', (b) => { out += b; });
     p.stderr.on('data', (b) => { said += b; });
-    p.on('error', no);
-    p.on('close', (code) => code ? no(Object.assign(new Error(`${path.basename(cmd)}: ${said.trim() || code}`), { code })) : ok(out.trim()));
+    const end = (code) => { clearTimeout(limit); if (code !== 0) no(Object.assign(new Error(`${path.basename(cmd)}: ${said.trim() || code}`), { code })); else ok(out.trim()); };
+    // Something these programs start in the background, such as macOS's helper for disk images, may hold on to our pipes. So
+    // their own end counts, and what they said just before it gets a moment to arrive.
+    const limit = setTimeout(() => { p.kill('SIGKILL'); end('it did not finish'); }, patience);
+    p.on('error', (e) => { clearTimeout(limit); no(e); });
+    p.on('exit', (code) => setTimeout(() => { p.stdout.destroy(); p.stderr.destroy(); end(code); }, 300));
   });
   const free = (cmd, args, env) => new Promise((ok, no) => {
     const p = spawn(cmd, args, { detached: true, stdio: 'ignore', cwd: os.homedir(), env: env || process.env });
@@ -45,7 +49,7 @@ module.exports = ({ exe, appimage, platform = process.platform, arch = process.a
     }
     if (kind === 'deb') {
       // As root, on a copy that only root can change, checked again there.
-      await run(pkexec, ['/bin/sh', '-c', 'set -e; d=$(mktemp -d); trap \'rm -rf "$d"\' EXIT; cp "$1" "$d/strata.deb"; echo "$2  $d/strata.deb" | sha256sum -c --quiet -; export DEBIAN_FRONTEND=noninteractive; dpkg -i "$d/strata.deb" || apt-get install -f -y', 'sh', from, path.basename(path.dirname(from))]);
+      await run(pkexec, ['/bin/sh', '-c', 'set -e; d=$(mktemp -d); trap \'rm -rf "$d"\' EXIT; cp "$1" "$d/strata.deb"; echo "$2  $d/strata.deb" | sha256sum -c --quiet -; export DEBIAN_FRONTEND=noninteractive; dpkg -i "$d/strata.deb" || apt-get install -f -y', 'sh', from, path.basename(path.dirname(from))], 900000);  // someone has to type a password
       return async (again) => { if (again) await reopen(exe); };
     }
     if (kind === 'mac') {

@@ -34,7 +34,11 @@ const files = fs.readdirSync(path.join(dir, 'data', 'update')), file = path.join
 ok(files.length === 1 && hash(file) === files[0], 'the file is the one that was signed: ' + path.basename(file));
 const over = new Promise((r) => app.process().once('exit', r));
 await page.getByRole('button', { name: 'Restart', exact: true }).click();
-await until(async () => Promise.race([over.then(() => true), wait(500)]), 'the old one ends', 180);
+await until(async () => Promise.race([over.then(() => true), wait(500)]), 'the old one ends', 300).catch(async (e) => {
+  if (!WINDOWS) console.log(execFileSync('ps', ['-axww', '-o', 'pid,ppid,etime,args'], { encoding: 'utf8' }).split('\n').filter((l) => /hdiutil|diskimage|ditto|codesign|Strata/i.test(l)).join('\n').slice(0, 4000));
+  await page.screenshot({ path: path.join(out, 'stuck.png'), timeout: 5000 }).catch(() => {});
+  throw e;
+});
 await until(() => { const v = installed(); return IMAGE ? v === files[0] : v === u.version; }, 'the new one in its place', 180);
 ok(true, `${IMAGE ? before.slice(0, 8) : before} became ${IMAGE ? files[0].slice(0, 8) : installed()}`);
 await until(() => running() > 0, 'the new one opens', 90); await wait(5000);
