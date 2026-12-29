@@ -1,5 +1,3 @@
-0.11.0
-Strata now updates itself. It checks for new versions through Tor, and only accepts one signed by its maker.
-On Mac, Windows and Linux the update is fetched by itself and installed when you quit or restart Strata.
-On Android it is fetched on Wi-Fi. Your phone may ask before it installs it.
-On iPhone, Strata tells you when there is a new version.
+0.11.1
+On a Mac, the old Strata now ends after an update, so that the new one can open.
+Quitting Strata and opening it again right away now works while an update is being installed.

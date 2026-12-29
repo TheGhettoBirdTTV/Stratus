@@ -47,7 +47,7 @@ From 0.11 on, Strata keeps itself up to date. It looks for a new version when it
 | **Android** | Fetched by itself on Wi-Fi; over mobile data you choose **Download**. Android asks before it installs. On Android 12 or newer, once you have allowed Strata to install apps, it can update without asking |
 | **iPhone** | Apple does not let an app install anything, so Strata only tells you. [AltStore and SideStore](#iphone) can offer the update |
 
-**Coming from 0.10 or older?** Those versions cannot update themselves, so install 0.11 by hand once, over the old one. Your chats stay.
+**Coming from 0.10 or older?** Those versions cannot update themselves, so install 0.11 by hand once, over the old one. Your chats stay. The same goes for 0.11.0 on a Mac, where the old one does not end after an update.
 
 An update is only accepted if its list of files is signed with the key that has always signed the Android app. That key is not on GitHub, so someone who took over this page could not push anything to people who already have Strata.
 

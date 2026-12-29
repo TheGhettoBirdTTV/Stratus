@@ -92,7 +92,7 @@ app.on('will-quit', (e) => {
   if (leaving || !making && (!fetched || updater.kind === 'deb')) return;
   e.preventDefault();
   const go = async () => (await make())(back), gone = !core || core.exitCode !== null ? null : new Promise((ok) => { core.once('exit', ok); setTimeout(ok, 15000); });
-  Promise.resolve(gone).then(go).catch(() => { if (back) app.relaunch(); }).then(() => { leaving = true; app.quit(); });
+  Promise.resolve(gone).then(go).catch(() => { if (back) app.relaunch(); }).then(() => app.exit(0));  // not quit(): on a Mac that does nothing the second time
 });
 
 function startCore(key) {

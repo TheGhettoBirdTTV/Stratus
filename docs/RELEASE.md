@@ -9,6 +9,8 @@ Strata for Android, iPhone, Mac, Windows and Linux. All of them talk to each oth
 
 **Install this one by hand, over the version you have.** 0.10 and older cannot update themselves. Your chats stay. From here on it happens by itself.
 
+**On a Mac with 0.11.0?** Install this one by hand too: there an update is put in place, but the old Strata does not end, and the new one cannot open until you restart the Mac. 0.11.1 fixes that.
+
 | Your device | Download |
 |---|---|
 | Android 8 or newer | [Strata-android.apk](https://github.com/TheGhettoBirdTTV/Stratus/releases/latest/download/Strata-android.apk) |

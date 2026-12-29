@@ -100,7 +100,7 @@ func (s *server) take(text string, jobs chan request) {
 		if v != "2024-11-05" && v != "2025-03-26" && v != "2025-06-18" && v != "2025-11-25" {
 			v = "2025-11-25"
 		}
-		s.result(q.ID, obj{"protocolVersion": v, "capabilities": obj{"tools": obj{}}, "serverInfo": obj{"name": "strata", "title": "Strata", "version": "0.11.0"}, "instructions": instructions})
+		s.result(q.ID, obj{"protocolVersion": v, "capabilities": obj{"tools": obj{}}, "serverInfo": obj{"name": "strata", "title": "Strata", "version": "0.11.1"}, "instructions": instructions})
 	case "ping":
 		s.result(q.ID, obj{})
 	case "tools/list":
