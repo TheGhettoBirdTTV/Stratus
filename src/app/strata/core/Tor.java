@@ -32,11 +32,12 @@ public final class Tor {
         }
         /** The same Tor, with a separate address for another identity. */
         public Paths of(String id) { return new Paths(this, id); }
-        void erase() {
+        void erase() throws IOException {
             File[] all = service.listFiles();
             if (all != null) for (File f : all) { File[] in = f.listFiles(); if (in != null) for (File g : in) g.delete(); f.delete(); }
             service.delete();
             listen.delete();
+            if (service.exists()) throw new IOException("not everything could be deleted");
         }
     }
 

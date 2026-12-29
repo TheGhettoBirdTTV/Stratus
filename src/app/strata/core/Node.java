@@ -23,10 +23,13 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public interface Storage {
         byte[] load();
-        void save(byte[] data);
+        /** Returns only once the data will survive a restart. If it throws, what was saved before is still there. */
+        void save(byte[] data) throws IOException;
         /** Attachment pieces, encrypted at rest. Names are 32 hex digits. */
         void putPiece(String blob, int index, byte[] data) throws IOException;
         byte[] getPiece(String blob, int index) throws IOException;
+        /** Makes sure that all its pieces are really on the storage chip. */
+        void finishBlob(String blob) throws IOException;
         void deleteBlob(String blob);
         /** Deletes every attachment not named here. */
         void keepBlobs(Set<String> names);
@@ -101,7 +104,8 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         this.storage = storage;
         this.listener = listener;
         this.myFp = Crypto.fingerprint(me.publicKey());
-        load();
+        load(storage.load());
+        rotateOnce();
         Set<String> used = new HashSet<String>();
         for (Message m : messages) if (m.file != null) used.add(m.file.blob);
         used.add(myFace);
@@ -144,9 +148,17 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     public synchronized int torPercent() { return torPercent; }
     public synchronized boolean ready() { return torPercent == 100 && !myOnion.isEmpty(); }
     public synchronized String name() { return myName; }
-    public synchronized void setName(String n) { if (!n.trim().isEmpty()) { myName = clip(n.trim(), 40); save(); } }
+    public synchronized void setName(String n) { begin(); try { if (!n.trim().isEmpty()) { myName = clip(n.trim(), 40); save(); } done(); } finally { end(); } }
     public synchronized String setting(String key) { String v = settings.get(key); return v == null ? "" : v; }
-    public synchronized void setSetting(String key, String value) { settings.put(key, value); save(); }
+    public void setSetting(String key, String value) { setSettings(key, value); }
+    /** All of them or none. */
+    public synchronized void setSettings(String... pairs) {
+        begin(); try {
+            for (int i = 0; i < pairs.length; i += 2) settings.put(pairs[i], pairs[i + 1]);
+            save();
+            done();
+        } finally { end(); }
+    }
 
     /** The phone moved to another network: rebuild connections now instead of waiting for timeouts. */
     public synchronized void networkChanged() { networkChanged(true); }
@@ -170,7 +182,9 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     }
 
     public void address(String onion) {
-        synchronized (this) { if (ONION.matcher(onion).matches() && !onion.equals(myOnion)) { myOnion = onion; save(); } }
+        if (ONION.matcher(onion).matches()) try {
+            synchronized (this) { torOnion = onion; begin(); try { if (!onion.equals(myOnion)) { myOnion = onion; save(); } done(); } finally { end(); } }
+        } catch (Unsaved e) { /* Tor tells us again after a restart */ }
         listener.changed();
     }
 
@@ -187,8 +201,8 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         return INVITE + Base64.getUrlEncoder().withoutPadding().encodeToString(b);
     }
 
-    /** Old invites stop working; existing contacts are unaffected. */
-    public synchronized void resetInvite() { inviteSecret = Crypto.random(16); save(); updateMesh(); }
+    /** Old invites stop working; existing contacts are unaffected. If it cannot be stored, the old one stays. */
+    public synchronized void resetInvite() { begin(); try { inviteSecret = Crypto.random(16); save(); updateMesh(); done(); } finally { end(); } }
 
     /** Reads an invite without acting on it. */
     public Contact readInvite(String text) {
@@ -220,6 +234,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     public Contact addContact(String invite) {
         Contact n = readInvite(invite), c;
         synchronized (this) {
+            begin(); try {
             c = contacts.get(n.fp);
             if (c == null) { c = n; contacts.put(c.fp, c); }
             boolean asked = requests.remove(c.fp) != null;
@@ -229,6 +244,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             hidden.remove(c.fp);
             save();
             admit(c);
+            done(); } finally { end(); }
         }
         listener.changed();
         return c;
@@ -238,6 +254,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public void acceptRequest(String fp) {
         synchronized (this) {
+            begin(); try {
             Contact r = requests.remove(fp);
             if (r == null) return;
             Contact c = contacts.get(fp);
@@ -245,6 +262,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             c.name = r.name; c.onion = r.onion; c.direct = true; c.accepted = true;
             save();
             admit(c);
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -252,10 +270,13 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     /** They are not told, and cannot ask again unless we add them. */
     public void declineRequest(String fp) {
         synchronized (this) {
+            begin(); try {
             if (requests.remove(fp) == null) return;
             blocked.add(fp);
+            enforce.add(fp);
             for (Conn c : conns.values()) if (c.guest && c.fp.equals(fp)) net.close(c.id);
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -268,44 +289,65 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         if (!open) dial(c, true);
     }
 
-    public synchronized void setVerified(String fp, boolean on) { Contact c = contacts.get(fp); if (c != null) { c.verified = on; save(); } }
+    public synchronized void setVerified(String fp, boolean on) { begin(); try { Contact c = contacts.get(fp); if (c != null) { c.verified = on; save(); } done(); } finally { end(); } }
 
     public synchronized int unread(String chat) { Integer n = unread.get(chat); return n == null ? 0 : n; }
     public synchronized int unreadTotal() { int n = requests.size(); for (int k : unread.values()) n += k; return n; }
-    public synchronized void markRead(String chat) { if (unread.remove(chat) != null) save(); }
+    public synchronized void markRead(String chat) { begin(); try { if (unread.remove(chat) != null) save(); done(); } finally { end(); } }
 
-    /** Blocks and forgets a contact, or leaves a group. Its history and unsent messages go too. */
-    public void remove(String chat) {
-        synchronized (this) {
-            if (call != null && call.chat.equals(chat)) endCall();
-            Group left = groups.get(chat);
-            if (left != null) leaveGroup(left);
-            Contact c = contacts.get(chat);
-            if (c != null) { c.direct = false; c.verified = false; blocked.add(chat); settings.remove("mesh:" + chat); newMeshKey(); }
-            unread.remove(chat);
-            hidden.remove(chat);
-            for (Iterator<Plan> i = plans.values().iterator(); i.hasNext(); ) if (i.next().chat.equals(chat)) i.remove();
-            for (Iterator<Message> i = messages.iterator(); i.hasNext(); ) {
-                Message m = i.next();
-                if (m.chat.equals(chat)) { forget(m); i.remove(); }
+    /**
+     * Blocks and forgets a contact, or leaves a group. Its history and unsent messages go too. With freshInvite, the invite
+     * they may still hold stops working as well, for everyone who has it.
+     */
+    public void remove(String chat, boolean freshInvite) {
+        try {
+            synchronized (this) {
+                begin(); try {
+                if (call != null && call.chat.equals(chat)) endCall();
+                Group left = groups.get(chat);
+                if (left != null) leaveGroup(left);
+                if (freshInvite) inviteSecret = Crypto.random(16);
+                block(chat);
+                done(); } finally { end(); }
             }
-            prune();
-            Set<String> live = new HashSet<String>();
-            for (Message m : messages) live.add(m.id);
-            for (Iterator<Pending> i = pending.iterator(); i.hasNext(); ) {
-                Pending p = i.next();
-                if (!contacts.containsKey(p.peer) || !live.contains(p.id) && !groups.containsKey(p.id) && !p.id.startsWith("u") && !plans.containsKey(planId(p.id))) i.remove();
-            }
-            save();
-            updateAllowed();
-            // They no longer recognise us nearby; everyone else learns the new key.
-            if (c != null) for (Conn o : conns.values()) { Contact x = contacts.get(o.fp); if (x != null && !o.guest && !o.fp.equals(chat)) greet(o, x); }
-            // Still in a group together: the connection stays, so tell their phone we are no longer a contact.
-            Conn k = anyConn(chat);
-            if (k != null && contacts.containsKey(chat)) greet(k, c);
+        } finally {
+            listener.changed();
+            listener.callChanged();
         }
-        listener.changed();
-        listener.callChanged();
+    }
+    public void remove(String chat) { remove(chat, false); }
+
+    /** Does the rest of remove. It can be done again, for when it could not be stored at first. */
+    private void block(String chat) {
+        Contact c = contacts.get(chat);
+        if (c != null) {
+            c.direct = false; c.verified = false;
+            blocked.add(chat);
+            enforce.add(chat);
+            settings.remove("mesh:" + chat);
+            newMeshKey();
+            // They no longer recognise us nearby; everyone else learns the new key.
+            for (Conn o : conns.values()) { Contact x = contacts.get(o.fp); if (x != null && !o.guest && !o.fp.equals(chat)) greet(o, x); }
+        }
+        unread.remove(chat);
+        hidden.remove(chat);
+        for (Iterator<Plan> i = plans.values().iterator(); i.hasNext(); ) if (i.next().chat.equals(chat)) i.remove();
+        for (Iterator<Message> i = messages.iterator(); i.hasNext(); ) {
+            Message m = i.next();
+            if (m.chat.equals(chat)) { forget(m); i.remove(); }
+        }
+        prune();
+        Set<String> live = new HashSet<String>();
+        for (Message m : messages) live.add(m.id);
+        for (Iterator<Pending> i = pending.iterator(); i.hasNext(); ) {
+            Pending p = i.next();
+            if (!contacts.containsKey(p.peer) || !live.contains(p.id) && !groups.containsKey(p.id) && !p.id.startsWith("u") && !plans.containsKey(planId(p.id))) i.remove();
+        }
+        save();
+        updateAllowed();
+        // Still in a group together: the connection stays, so tell their phone we are no longer a contact.
+        Conn k = anyConn(chat);
+        if (k != null && contacts.containsKey(chat)) greet(k, c);
     }
 
     /** People known only through groups are dropped, and lose access, once no shared group is left and nothing is owed to them. */
@@ -316,7 +358,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             for (Group g : groups.values()) keep |= !g.out && g.members.contains(k.fp);
             for (Pending p : pending) keep |= p.peer.equals(k.fp) && p.id.startsWith("u");
             if (keep) continue;
-            if (!k.face.isEmpty()) storage.deleteBlob(k.face);
+            if (!k.face.isEmpty()) dropBlob(k.face);
             i.remove();
             settings.remove("mesh:" + k.fp);
         }
@@ -326,11 +368,19 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     /** Not at once: they are still owed a confirmation, and dropping them closes the connection it travels on. */
     private void pruneSoon() { pruneAt = System.currentTimeMillis() + 5000; }
 
-    private void updateAllowed() { if (net != null) net.allow(new ArrayList<String>(contacts.keySet())); updateMesh(); }
+    private void updateAllowed() { 
+        if (net != null) {
+            List<String> fps = new ArrayList<String>();
+            for (Contact c : contacts.values()) if (reachable(c)) fps.add(c.fp);
+            net.allow(fps);
+        }
+        updateMesh();
+    }
 
     public Group createGroup(String name, List<String> memberFps) {
         final Group g = new Group();
         synchronized (this) {
+            begin(); try {
             if (myOnion.isEmpty()) throw new IllegalStateException("Still getting an address from Tor. Try again in a moment.");
             g.id = "g" + Crypto.hex(Crypto.random(16));
             g.name = clip(name, 40);
@@ -352,6 +402,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             for (String f : g.members) if (!f.equals(myFp)) queue(g.id, f, reliable(GROUP, g.id, body));
             save();
             flush();
+            done(); } finally { end(); }
         }
         listener.changed();
         return g;
@@ -391,6 +442,8 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     private void post(final String chat, String text, final Attachment file) {
         synchronized (this) {
+            begin(); try {
+            mustJoin(chat);
             final boolean isGroup = groups.containsKey(chat);
             final Message m = new Message();
             m.id = "m" + Crypto.hex(Crypto.random(16));
@@ -406,6 +459,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             }
             addMessage(m);
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -457,9 +511,10 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             catch (IOException e) { throw new IllegalArgumentException("That file cannot be sent."); }
             a.blob = blob;
             a.got = a.pieces();
-            uploads.remove(blob);
+            try { storage.finishBlob(blob); } catch (IOException e) { throw new IllegalStateException("There is not enough space on this phone."); }
         }
         post(chat, caption, a);
+        synchronized (this) { uploads.remove(blob); }  // if it could not be sent now, it can be tried again
     }
 
     /** No folders, control characters or text-direction tricks that could disguise a name. */
@@ -527,12 +582,14 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public void download(String blob, boolean on) {
         synchronized (this) {
+            begin(); try {
             Attachment a = attachment(blob);
             if (a == null || a.done()) return;
             a.wanted = on;
             if (on) a.gone = false;
             save();
             pump();
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -540,6 +597,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     /** Removes a message from this phone only. If it was still on its way out, it stops. */
     public void deleteMessage(String chat, String id) {
         synchronized (this) {
+            begin(); try {
             for (Iterator<Message> i = messages.iterator(); i.hasNext(); ) {
                 Message m = i.next();
                 if (!m.chat.equals(chat) || !m.id.equals(id)) continue;
@@ -549,6 +607,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 break;
             }
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -556,6 +615,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     /** Empties a chat on this phone and takes it off the list. Anything still waiting to be sent in it is dropped. */
     public void deleteChat(String chat) {
         synchronized (this) {
+            begin(); try {
             Set<String> mine = new HashSet<String>();
             for (Iterator<Message> i = messages.iterator(); i.hasNext(); ) {
                 Message m = i.next();
@@ -568,6 +628,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             unread.remove(chat);
             if (groups.containsKey(chat) || contacts.containsKey(chat)) hidden.add(chat);
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -575,7 +636,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     public synchronized boolean hidden(String chat) { return hidden.contains(chat); }
 
     private void forget(Message m) {
-        if (m.file != null) storage.deleteBlob(m.file.blob);
+        if (m.file != null) dropBlob(m.file.blob);
         if (m.from.equals(myFp) || m.note) return;
         deleted.add(m.from + m.id);
         while (deleted.size() > 2000) { Iterator<String> i = deleted.iterator(); i.next(); i.remove(); }
@@ -630,6 +691,8 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             try { storage.putPiece(a.blob, index, data); }
             catch (IOException e) { a.wanted = false; save(); return; }  // out of space: back to offering a download
             a.got++;
+            if (a.done()) try { storage.finishBlob(a.blob); }
+            catch (IOException e) { a.got = 0; a.wanted = false; save(); return; }
             Fetch f = fetches.get(from);
             if (f != null) f.at = System.currentTimeMillis();
             if (a.done()) sendReliable(from, id, reliable(GOT, id, new byte[0]));
@@ -638,6 +701,8 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             return;
         }
     }
+
+    private Message invitation;  // from the record being handled
 
     private static byte[] reliable(final byte type, final String id, final byte[] body) {
         return Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
@@ -687,7 +752,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         net.record(c.id, reliable(HELLO, "h", Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
             o.writeBoolean(k.direct);
             Wire.put(o, k.direct && k.accepted ? myFaceHash : new byte[0]);
-            Wire.put(o, meshKey());
+            if (recognisable(k.fp)) Wire.put(o, meshKey());
         } })));
         if (k.direct && !k.accepted && k.secret.length == 16) net.record(c.id, reliable(PAIR, "p", Wire.build(new Wire.Writer() {
             public void write(DataOutputStream o) throws IOException {
@@ -708,7 +773,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     private void dial(Contact c, boolean now) {
         long t = System.currentTimeMillis();
         if (c != null && now) c.eager = t + 10 * 60 * 1000;
-        if (c == null || net == null || !netReady) return;
+        if (c == null || net == null || !netReady || !reachable(c)) return;
         dialNearby(c);
         // The internet is the better way, so look for it even while Bluetooth connects us.
         Conn open = anyConn(c.fp);
@@ -744,7 +809,9 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public void up(long id, String fp, boolean outgoing, boolean guest, boolean nearby) {
         synchronized (this) {
+            begin(); try {
             Contact k = contacts.get(fp);
+            if (k != null && !reachable(k)) k = null;
             Conn c = new Conn();
             c.id = id; c.fp = fp; c.outgoing = outgoing; c.nearby = nearby; c.born = System.currentTimeMillis();
             c.guest = k == null;
@@ -761,6 +828,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             }
             conns.put(id, c);
             if (k != null) greet(c, k);
+            done(); } finally { end(); }
         }
     }
 
@@ -796,6 +864,9 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         try {
             if (data.length > 0 && (data[0] == PAIR || data[0] == HELLO)) introduce(id, fp, data);
             else if (!guest) handle(fp, data);
+        } catch (Unsaved e) {
+            // Nothing was confirmed, so they send it again. But a greeting is only said once per connection: start a new one then.
+            if (data[0] == PAIR || data[0] == HELLO) closeSoon(id);
         } catch (IOException | RuntimeException e) {
             synchronized (this) { net.close(id); }  // malformed data from a peer
         }
@@ -808,13 +879,14 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         Wire.str(in, 64);
         String asked = null;
         synchronized (this) {
+            begin(); try {
             Conn c = conns.get(id);
             if (c == null) return;
             Contact k = contacts.get(fp);
             if (type == HELLO) {
                 boolean first = !c.hello;
                 c.hello = true;
-                if (k != null) {
+                if (k != null && reachable(k)) {
                     boolean now = in.readBoolean();
                     if (k.direct && k.accepted != now) {
                         k.accepted = now;
@@ -846,6 +918,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 save();
                 asked = q.name;
             }
+            done(); } finally { end(); }
         }
         if (asked != null) listener.request(asked);
         listener.changed();
@@ -861,9 +934,11 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         String news = null;
         boolean callTouched = false;
         synchronized (this) {
+            begin(); try {
             Contact sender = contacts.get(from);
             if (sender == null) return;
             boolean ack = false;
+            invitation = null;
             if (type == ACK) {
                 for (Iterator<Pending> i = pending.iterator(); i.hasNext(); ) {
                     Pending p = i.next();
@@ -893,17 +968,19 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 ack = permitted(sender, gid) || leftGroups.containsKey(gid) || groups.containsKey(gid) && groups.get(gid).out;
                 if (permitted(sender, gid) && seen.add(from + id)) {
                     while (seen.size() > 20000) { Iterator<String> i = seen.iterator(); i.next(); i.remove(); }
+                    fresh.add(from + id);
                     delivered = new Message();
                     delivered.id = id; delivered.chat = gid.isEmpty() ? from : gid;
                     delivered.from = from; delivered.text = clip(text, MAX_CHARS); delivered.time = time;
                     if (file != null) {
                         file.blob = Crypto.hex(Crypto.random(16));
                         // Photos and voice messages arrive by themselves; anything bigger or stranger waits for a tap.
-                        file.wanted = file.kind.equals("image") && file.size <= AUTO_IMAGE || file.kind.equals("voice") && file.size <= AUTO_VOICE;
+                        // So does anything from someone we do not know ourselves, or from a group we have not joined.
+                        file.wanted = sender.direct && !invited(gid) && (file.kind.equals("image") && file.size <= AUTO_IMAGE || file.kind.equals("voice") && file.size <= AUTO_VOICE);
                         delivered.file = file;
                     }
                     addMessage(delivered);
-                    unread.put(delivered.chat, unread(delivered.chat) + 1);
+                    if (!stir(delivered.chat)) delivered = null;
                     save();
                 }
             } else if (type == GROUP) {
@@ -932,7 +1009,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 acceptFace(sender, in);
             } else if (type == CALL_INVITE) {
                 String gid = Wire.str(in, 64);
-                if (permitted(sender, gid)) {
+                if (permitted(sender, gid) && !invited(gid)) {
                     if (call == null && line.compareAndSet(null, this)) {
                         newCall(id, gid.isEmpty() ? from : gid);
                         call.ringing = true;
@@ -951,8 +1028,10 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                     callTouched = true;
                 }
             }
+            if (invitation != null) { delivered = invitation; invitation = null; }
             if (ack) reply(from, reliable(ACK, id, new byte[0]));
             if (type == FILE || type == CALL_LEAVE) pump();
+            done(); } finally { end(); }
         }
         if (delivered != null) listener.message(delivered);
         if (news != null) listener.plan(news);
@@ -990,8 +1069,63 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         if (!g.members.contains(myFp) || !g.members.contains(creator.fp)) return false;
         for (Contact c : learned) contacts.put(c.fp, c);
         groups.put(id, g);
+        invitation = askFirst(g, creator.fp);
         save();
         updateAllowed();
+        return true;
+    }
+
+    // ---- being asked ----
+    // Someone we know can put us in a group, but until we have said yes it is only an invitation: it does not ring, remind
+    // or notify, fetches nothing, and we neither call nor answer the people in it whom we do not know ourselves.
+
+    private boolean invited(String gid) { return !setting("ask:" + gid).isEmpty(); }
+    /** Who invited us to this group, or null if we have joined it. */
+    public synchronized String invitedBy(String gid) { return invited(gid) ? title(setting("ask:" + gid)) : null; }
+
+    /** Returns what to announce. */
+    private Message askFirst(Group g, String by) {
+        settings.put("ask:" + g.id, by);
+        unread.put(g.id, 1);
+        Message m = new Message();
+        m.id = ""; m.chat = g.id; m.from = by; m.text = ""; m.note = true;
+        return m;
+    }
+
+    private void mustJoin(String chat) { if (invited(chat)) throw new IllegalStateException("Join this group first."); }
+
+    public void join(String gid) {
+        synchronized (this) {
+            begin(); try {
+            if (invited(gid)) {
+                List<Contact> fresh = new ArrayList<Contact>();
+                for (String f : peers(gid)) { Contact c = contacts.get(f); if (c != null && !reachable(c)) fresh.add(c); }
+                settings.remove("ask:" + gid);
+                unread.remove(gid);
+                save();
+                updateAllowed();
+                for (Contact c : fresh) admit(c);
+            }
+            done(); } finally { end(); }
+        }
+        listener.changed();
+    }
+
+    /**
+     * Whether we call them and let them in: people we know, those in a group we joined, and whoever is still owed the news
+     * that we left one.
+     */
+    private boolean reachable(Contact c) {
+        if (c.direct) return true;
+        for (Group g : groups.values()) if (!g.out && !invited(g.id) && g.members.contains(c.fp)) return true;
+        for (Pending p : pending) if (p.peer.equals(c.fp) && p.id.startsWith("u")) return true;
+        return false;
+    }
+
+    /** Counts news in a chat, unless we have only been invited to it. Returns whether it is worth telling. */
+    private boolean stir(String chat) {
+        if (invited(chat)) return false;
+        unread.put(chat, unread(chat) + 1);
         return true;
     }
 
@@ -1040,6 +1174,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     /** Admin only. New people see what is said from now on. */
     public void addToGroup(String id, List<String> fps) {
         synchronized (this) {
+            begin(); try {
             Group g = mine(id);
             if (myOnion.isEmpty()) throw new IllegalStateException("Still connecting. Try again in a moment.");
             List<String> added = new ArrayList<String>();
@@ -1054,18 +1189,21 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             publish(g);
             for (String f : added) relayPlans(g, f);
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
     }
 
     public void removeFromGroup(String id, String fp) {
         synchronized (this) {
+            begin(); try {
             Group g = mine(id);
             if (fp.equals(myFp) || !g.members.contains(fp)) return;
             note(id, "You removed " + title(fp));
             dropMember(g, fp);
             publish(g, fp);
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
         listener.callChanged();
@@ -1073,6 +1211,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public void makeAdmin(String id, String fp) {
         synchronized (this) {
+            begin(); try {
             Group g = mine(id);
             if (fp.equals(myFp) || !g.members.contains(fp)) return;
             g.creator = fp;
@@ -1080,6 +1219,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             dropTasks(g, fp);
             publish(g);
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -1111,6 +1251,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             if (admin) { g.creator = g.members.get(0); publish(g); }  // after the goodbye, so it reads in that order
         }
         groups.remove(g.id);
+        settings.remove("ask:" + g.id);
         leftGroups.put(g.id, g.version);
     }
 
@@ -1148,6 +1289,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             groups.put(id, g);
             learn(g, list, name, admin, version);
             note(id, title(sender.fp) + " added you");
+            invitation = askFirst(g, sender.fp);
         } else {
             if (version <= g.version) return true;
             if (!g.creator.equals(sender.fp)) return false;  // perhaps the news of a new admin has yet to arrive; it is resent
@@ -1158,8 +1300,9 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 for (String f : new ArrayList<String>(g.members)) if (!f.equals(myFp)) dropMember(g, f);
                 g.out = true;
                 g.version = version;
+                settings.remove("ask:" + id);
             } else {
-                if (g.out) { g.out = false; note(id, who + " added you"); }
+                if (g.out) { g.out = false; note(id, who + " added you"); invitation = askFirst(g, sender.fp); }
                 else for (String f : list.keySet()) if (!g.members.contains(f)) note(id, who + " added " + list.get(f).name);
                 for (String f : new ArrayList<String>(g.members)) if (!list.containsKey(f)) {
                     note(id, title(f) + " is no longer in the group");  // removed, or left and we have yet to hear it from them
@@ -1201,7 +1344,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         return r;
     }
 
-    private boolean active(Plan p) { Group g = groups.get(p.chat); return p.chat.isEmpty() || g != null && !g.out || contacts.containsKey(p.chat) && contacts.get(p.chat).direct; }
+    private boolean active(Plan p) { Group g = groups.get(p.chat); return p.chat.isEmpty() || g != null && !g.out && !invited(p.chat) || contacts.containsKey(p.chat) && contacts.get(p.chat).direct; }
     private boolean admin(String chat) { Group g = groups.get(chat); return g != null && !g.out && g.creator.equals(myFp); }
     public synchronized boolean canChange(Plan p) { return active(p) && (p.chat.isEmpty() || admin(p.chat) || p.meeting && p.owner.equals(myFp)); }
 
@@ -1219,9 +1362,11 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     public String savePlan(String id, String chat, boolean meeting, String title, String notes, long at, int mins) {
         Plan p;
         synchronized (this) {
+            begin(); try {
             title = clip(title.trim().replaceAll("\\s+", " "), 100);
             if (title.isEmpty()) throw new IllegalArgumentException(meeting ? "Give the meeting a name." : "Say what needs doing.");
             if (at < 0 || at > FAR || meeting && at == 0) throw new IllegalArgumentException("Choose a date and time.");
+            mustJoin(chat);
             long now = System.currentTimeMillis();
             if (id.isEmpty()) {
                 if (!meeting && !admin(chat)) throw new IllegalArgumentException("Only the group's admin can add tasks.");
@@ -1239,6 +1384,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             if (!p.chat.isEmpty()) note(p.chat, "You " + (p.version == 1 ? meeting ? "called a meeting: " : "added a task: " : moved ? "changed the time of: " : "changed: ") + title);
             tellPlan(p);
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
         return p.id;
@@ -1255,6 +1401,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     public void deletePlan(String id) {
         synchronized (this) {
+            begin(); try {
             Plan p = changeable(id);
             if (p.chat.isEmpty()) plans.remove(id);
             else {
@@ -1264,6 +1411,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 tellPlan(p);
             }
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -1271,8 +1419,10 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     /** Finishes or reopens a task (1 or 0), or says whether we are coming to a meeting (1 or -1). */
     public void markPlan(String id, final int value) {
         synchronized (this) {
+            begin(); try {
             final Plan p = plans.get(id);
             if (p == null || p.gone || p.version == 0) throw new IllegalArgumentException("That was deleted.");
+            mustJoin(p.chat);
             if (!active(p)) throw new IllegalArgumentException("You are no longer in this group.");
             if (value != 1 && value != (p.meeting ? -1 : 0)) throw new IllegalArgumentException("Unknown answer");
             String key = p.meeting ? myFp : "";
@@ -1287,6 +1437,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             } });
             for (String f : peers(p.chat)) { dropPending(f, p.id + ".m"); sendReliable(f, p.id + ".m" + m.n, reliable(MARK, p.id + ".m" + m.n, body)); }
             save();
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -1380,8 +1531,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         if (!quiet && !(p.gone && !known)) {
             String who = title(from.fp), thing = p.meeting ? "meeting" : "task";
             note(chat, who + (p.gone ? p.meeting ? " cancelled the meeting: " : " deleted the task: " : !known ? p.meeting ? " called a meeting: " : " added a task: " : moved ? " changed the time of: " : " changed: ") + p.title);
-            unread.put(chat, unread(chat) + 1);
-            news[0] = p.gone ? p.meeting ? "Meeting cancelled" : "Task deleted" : !known ? "New " + thing : moved && !p.meeting ? "Task deadline changed" : p.meeting && moved ? "Meeting time changed" : (p.meeting ? "Meeting" : "Task") + " changed";
+            if (stir(chat)) news[0] = p.gone ? p.meeting ? "Meeting cancelled" : "Task deleted" : !known ? "New " + thing : moved && !p.meeting ? "Task deadline changed" : p.meeting && moved ? "Meeting time changed" : (p.meeting ? "Meeting" : "Task") + " changed";
         }
         save();
         return true;
@@ -1411,8 +1561,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             p.marks.put(key, m);
             if (p.version == 0 || p.meeting || (old == null ? 0 : old.value) == m.value) continue;
             note(chat, title(from.fp) + (m.value == 1 ? " finished: " : " reopened: ") + p.title);
-            unread.put(chat, unread(chat) + 1);
-            news[0] = m.value == 1 ? "A task was finished" : "A task was reopened";
+            if (stir(chat)) news[0] = m.value == 1 ? "A task was finished" : "A task was reopened";
         }
         save();
         return true;
@@ -1452,7 +1601,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
             if (p.meeting && left < -5 * 60000L) continue;  // the phone was off
             r.add(p.meeting ? left < 60000 ? "A meeting is starting" : "A meeting starts in " + span(left) : left <= 0 ? "A task's deadline has passed" : "A task is due in " + span(left));
         }
-        if (!r.isEmpty()) save();
+        if (!r.isEmpty()) save();  // if that fails, they stay told until a restart
         return r;
     }
 
@@ -1498,7 +1647,24 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     private byte[] meshKey() { String s = setting("mesh"); return s.length() == 32 ? Crypto.unhex(s) : newMeshKey(); }
     private byte[] newMeshKey() { byte[] b = Crypto.random(16); settings.put("mesh", Crypto.hex(b)); return b; }
 
+    /**
+     * Who may learn how to recognise us nearby, and whom we look for ourselves. Never someone we blocked, although a group
+     * we share keeps them in our list, nor the strangers in a group we have not joined.
+     */
+    private boolean recognisable(String fp) { Contact c = contacts.get(fp); return !blocked.contains(fp) && c != null && reachable(c); }
+
+    /** Until 0.9.2, blocking someone in a shared group told them the new key. Change it once more. */
+    private void rotateOnce() {
+        if (!setting("mesh2").isEmpty()) return;
+        settings.put("mesh2", "1");
+        if (blocked.isEmpty()) return;
+        for (String fp : blocked) settings.remove("mesh:" + fp);
+        newMeshKey();
+        save();
+    }
+
     private void learnMeshKey(String fp, byte[] key) {
+        if (!recognisable(fp)) return;
         String s = Crypto.hex(key);
         if (key.length != 16 || s.equals(settings.get("mesh:" + fp))) return;
         settings.put("mesh:" + fp, s);
@@ -1511,6 +1677,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         Map<String, List<byte[]>> people = new LinkedHashMap<String, List<byte[]>>();
         if (mesh) for (Contact c : contacts.values()) {
             List<byte[]> keys = new ArrayList<byte[]>();
+            if (!recognisable(c.fp)) { people.put(c.fp, keys); continue; }
             String s = setting("mesh:" + c.fp);
             if (s.length() == 32) keys.add(Crypto.unhex(s));
             if (c.secret.length == 16 && (keys.isEmpty() || !c.accepted)) keys.add(inviteMeshKey(c.secret));
@@ -1520,11 +1687,13 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     }
 
     synchronized void setMesh(boolean on) {
+        begin(); try {
         if (mesh == on) return;
         mesh = on;
         near.clear();
         updateMesh();
         later(new Runnable() { public void run() { listener.changed(); } });
+        done(); } finally { end(); }
     }
 
     /** Whether this phone has any network at all. first: one identity is enough to tell the shared Tor. */
@@ -1560,7 +1729,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         boolean news;
         synchronized (this) {
             Contact c = contacts.get(fp);
-            if (c == null) return;
+            if (c == null || !recognisable(fp)) return;
             news = near.containsKey(fp) != hops > 0;
             if (hops > 0) { near.put(fp, hops); dialNearby(c); } else near.remove(fp);
         }
@@ -1587,6 +1756,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     /** A small JPEG, or null for none. Only accepted contacts ever get it. */
     public void setFace(byte[] jpeg) {
         synchronized (this) {
+            begin(); try {
             if (jpeg != null && (jpeg.length > MAX_FACE || !"image/jpeg".equals(imageType(jpeg)))) throw new IllegalArgumentException("That picture cannot be used.");
             String old = myFace;
             if (jpeg == null) { myFace = ""; myFaceHash = new byte[0]; }
@@ -1596,9 +1766,10 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 myFace = blob;
                 myFaceHash = Crypto.sha256(jpeg);
             }
-            if (!old.isEmpty()) storage.deleteBlob(old);
+            if (!old.isEmpty()) dropBlob(old);
             save();
             for (Conn c : conns.values()) { Contact k = contacts.get(c.fp); if (k != null && !c.guest) greet(c, k); }
+            done(); } finally { end(); }
         }
         listener.changed();
     }
@@ -1606,7 +1777,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     private void faceNews(Contact k, byte[] hash) {
         if (Arrays.equals(hash, k.faceHash) && (hash.length == 0 || !k.face.isEmpty())) return;
         k.faceHash = hash;
-        if (hash.length == 0) { if (!k.face.isEmpty()) storage.deleteBlob(k.face); k.face = ""; }
+        if (hash.length == 0) { if (!k.face.isEmpty()) dropBlob(k.face); k.face = ""; }
         else reply(k.fp, reliable(FACE_ASK, "f", new byte[0]));
         save();
     }
@@ -1617,7 +1788,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         if (!k.direct || b.length > MAX_FACE || !Arrays.equals(Crypto.sha256(b), k.faceHash) || !"image/jpeg".equals(imageType(b))) return;
         String blob = Crypto.hex(Crypto.random(16));
         storage.putPiece(blob, 0, b);
-        if (!k.face.isEmpty()) storage.deleteBlob(k.face);
+        if (!k.face.isEmpty()) dropBlob(k.face);
         k.face = blob;
         save();
     }
@@ -1671,6 +1842,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
     public void startCall(String chat) {
         synchronized (this) {
             if (call != null || peers(chat).isEmpty()) return;
+            mustJoin(chat);
             canCall(chat);
             if (!line.compareAndSet(null, this)) throw new IllegalStateException("Finish your other call first.");
             newCall("c" + Crypto.hex(Crypto.random(16)), chat);
@@ -1749,6 +1921,7 @@ public final class Node implements NetProcess.Events, Tor.Listener {
         try {
             boolean touched = false;
             synchronized (this) {
+                begin(); try {
                 long now = System.currentTimeMillis();
                 for (Iterator<Object[]> i = signals.iterator(); i.hasNext(); ) if ((Long) i.next()[2] < now) i.remove();
                 if (call != null && !call.connected && now - call.started > RING_MS) { endCall(); touched = true; }
@@ -1765,7 +1938,9 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 if (call == null) for (Conn c : new ArrayList<Conn>(conns.values()))
                     if (c.outgoing && now - c.born > REKEY_MS) net.close(c.id);
                 if (++ticks % 20 == 0) flush();
+                if (!problem.isEmpty() && now > retryAt) { retryAt = now + RETRY_MS; again(); }
                 pump();
+                done(); } finally { end(); }
             }
             if (touched) listener.callChanged();
         } catch (RuntimeException ignored) { }
@@ -1775,9 +1950,155 @@ public final class Node implements NetProcess.Events, Tor.Listener {
 
     private static String clip(String s, int n) { return s.length() > n ? s.substring(0, n) : s; }
 
+    /**
+     * Every change is made in full or not at all. Between begin and end nothing leaves: records for others, deletions and
+     * news wait. If something has to be stored it is stored first (done), and only then do they go. If storing fails,
+     * everything stored about us goes back to how it was last saved, and the waiting is thrown away. So a receipt never
+     * outlives its message, and nobody is told of a change that a restart would undo.
+     *
+     * Blocking is the exception: it stays in force although it could not be saved, and is tried again until it is.
+     */
+    public static final class Unsaved extends IllegalStateException { Unsaved(Exception e) { super(NOT_SAVED, e); } }
+
+    public static final String NOT_SAVED = "That could not be saved, so nothing was changed. This phone may be full.",
+            STILL_BLOCKED = "They are blocked for now, but that could not be saved. If Strata restarts first, the block may be gone. Strata keeps trying.";
+    private static final String NOT_STORED = "Strata cannot save anything at the moment. This phone may be full. New messages wait with their senders.";
+    private static final long RETRY_MS = 15000;
+
+    private int depth;
+    private boolean dirty, finished;
+    private NetProcess waiting;                                          // holds back what we send
+    private final List<Runnable> onSaved = new ArrayList<Runnable>();
+    private final List<String> fresh = new ArrayList<String>();          // what this change added to seen
+    private final Set<String> enforce = new LinkedHashSet<String>();     // people this change blocks
+    private byte[] last;                                                 // what was last stored
+    private final Set<String> held = new LinkedHashSet<String>();        // blocked, but not stored yet
+    private String heldMesh = "", torOnion = "", problem = "";
+    private long retryAt;
+
+    private void begin() {
+        if (depth++ > 0) return;
+        dirty = finished = false;
+        waiting = net;
+        if (waiting != null) waiting.hold();
+    }
+
+    /** The end of a change that went well. Stores it, or throws Unsaved. */
+    private void done() {
+        if (depth > 1) return;
+        finished = true;
+        if (dirty) try { commit(); }
+        catch (IOException e) { failed(); throw new Unsaved(e); }
+        for (Runnable r : onSaved) r.run();
+        letGo(true);
+    }
+
+    private void end() {
+        if (--depth > 0) return;
+        if (!finished) {  // given up half way
+            if (dirty) rollback();
+            letGo(!dirty);
+        }
+        dirty = false;
+        onSaved.clear(); fresh.clear(); enforce.clear();
+        waiting = null;
+    }
+
+    private void letGo(boolean all) { if (waiting != null) waiting.letGo(all); }
+
+    /** Marks that something has to be stored, or stores it now outside begin and end. */
     private synchronized void save() {
+        if (depth > 0) { dirty = true; return; }
+        try { commit(); } catch (IOException e) { rollback(); }
+    }
+
+    private void commit() throws IOException {
         if (stopped) return;  // late events must not bring back an erased identity's files
-        storage.save(Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
+        byte[] b = snapshot();
+        storage.save(b);
+        last = b;
+        if (held.isEmpty()) problem = "";
+    }
+
+    private void rollback() {
+        seen.removeAll(fresh);
+        Map<String, Contact> old = new HashMap<String, Contact>(contacts);
+        Map<String, Plan> before = new HashMap<String, Plan>(plans);
+        for (Map<?, ?> m : Arrays.<Map<?, ?>>asList(contacts, requests, groups, unread, settings, leftGroups, plans, fetches)) m.clear();
+        for (Collection<?> c : Arrays.<Collection<?>>asList(blocked, hidden, deleted, messages, pending)) c.clear();
+        load(last);
+        for (Contact c : contacts.values()) {  // how hard we are trying to reach someone is not part of it
+            Contact o = old.get(c.fp);
+            if (o != null) { c.eager = o.eager; c.nextDial = o.nextDial; c.nextNear = o.nextNear; c.delay = o.delay; }
+        }
+        for (Plan p : plans.values()) {  // and nobody wants the same reminder over and over
+            Plan o = before.get(p.id);
+            if (o != null && o.at == p.at) p.told = Math.max(p.told, o.told);
+        }
+        if (!torOnion.isEmpty()) myOnion = torOnion;  // Tor says so, saved or not
+        restrict();
+    }
+
+    /** The change is undone, except that anyone it blocked stays blocked. */
+    private void failed() {
+        for (String fp : enforce) { held.add(fp); heldMesh = setting("mesh"); }
+        rollback();
+        letGo(false);
+        problem = held.isEmpty() ? NOT_STORED : STILL_BLOCKED;
+        if (!enforce.isEmpty()) {
+            if (net != null) { net.hold(); waiting = net; }
+            updateAllowed();
+            for (String fp : enforce) {
+                Contact c = contacts.get(fp);
+                for (Conn k : conns.values()) if (k.fp.equals(fp)) { if (k.guest) net.close(k.id); else if (c != null) greet(k, c); }
+            }
+            letGo(true);
+        }
+        retryAt = System.currentTimeMillis() + RETRY_MS;
+        later(new Runnable() { public void run() { listener.changed(); } });
+    }
+
+    /** Puts blocks that could not be stored back in force. */
+    private void restrict() {
+        for (String fp : held) {
+            blocked.add(fp);
+            requests.remove(fp);
+            settings.remove("mesh:" + fp);
+            Contact c = contacts.get(fp);
+            if (c != null) { c.direct = false; c.verified = false; }
+            settings.put("mesh", heldMesh);
+        }
+    }
+
+    private void again() {
+        for (String fp : new ArrayList<String>(held)) block(fp);
+        onSaved(new Runnable() { public void run() {
+            held.clear();
+            problem = "";
+            later(new Runnable() { public void run() { listener.changed(); } });
+        } });
+        save();
+    }
+
+    /** Finishes what could not be stored before. Done now and then, and when the user asks. */
+    public synchronized void saveAgain() { begin(); try { again(); done(); } finally { end(); } }
+
+    /** What the user should know about storage, or nothing. */
+    public synchronized String unsaved() { return problem; }
+    public synchronized boolean isBlocked(String fp) { return blocked.contains(fp); }
+
+    /** Runs once this change is stored, and never if it is not. */
+    private void onSaved(Runnable r) { if (depth > 0) onSaved.add(r); else r.run(); }
+
+    private void dropBlob(final String blob) { onSaved(new Runnable() { public void run() { storage.deleteBlob(blob); } }); }
+
+    private void closeSoon(final long id) {
+        final ScheduledExecutorService t = ticker;
+        if (t != null) t.schedule(new Runnable() { public void run() { synchronized (Node.this) { if (net != null) net.close(id); } } }, 30, TimeUnit.SECONDS);
+    }
+
+    private byte[] snapshot() {
+        return Wire.build(new Wire.Writer() { public void write(DataOutputStream o) throws IOException {
             o.writeInt(7);
             Wire.str(o, myName); Wire.str(o, myOnion); Wire.put(o, inviteSecret);
             for (Map<String, Contact> set : Arrays.asList(contacts, requests)) {
@@ -1831,11 +2152,11 @@ public final class Node implements NetProcess.Events, Tor.Listener {
                 o.writeInt(p.marks.size());
                 for (Map.Entry<String, Mark> e : p.marks.entrySet()) { Wire.str(o, e.getKey()); Wire.str(o, e.getValue().by); writeMark(o, e.getValue()); }
             }
-        } }));
+        } });
     }
 
-    private void load() {
-        byte[] data = storage.load();
+    private void load(byte[] data) {
+        last = data;
         if (data == null) return;
         final int big = 1 << 20;
         try {

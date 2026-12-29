@@ -31,6 +31,8 @@ public final class Api {
         boolean locked();
         /** Asks for the phone's PIN, pattern, password or fingerprint. */
         void confirm(String why, Runnable yes, Refused no);
+        /** One of our own sounds, to be heard before it is chosen. */
+        byte[] tune(String name) throws java.io.IOException;
         /** Runs something in the wallet engine, which belongs to this identity alone, and calls walletDone. */
         void engine(Profiles.Profile who, String job, String op, String args, String phrase);
         /** Runs a script in the page. */
@@ -58,13 +60,14 @@ public final class Api {
                 case "send": if (!b.trim().isEmpty()) node().sendText(a, b.trim()); break;
                 case "read": node().markRead(a); break;
                 case "invite": return obj("text", node().invite());
-                case "resetInvite": node().resetInvite(); return obj("text", node().invite());
+                case "resetInvite": node().invite(); node().resetInvite(); return obj("text", node().invite());
                 case "readInvite": return person(node().readInvite(a));
                 case "add": return obj("id", node().addContact(a).fp);
                 case "accept": node().acceptRequest(a); break;
                 case "decline": node().declineRequest(a); break;
                 case "group": return obj("id", node().createGroup(a, Arrays.asList(b.split(","))).id);
-                case "remove": node().remove(a); break;
+                case "remove": node().remove(a, b.equals("fresh")); break;
+                case "saveAgain": node().saveAgain(); break;
                 case "verify": node().setVerified(a, "1".equals(b)); break;
                 case "startCall": {
                     final String chat = a;
@@ -78,13 +81,11 @@ public final class Api {
                 case "hangup": { Profiles.Profile p = profiles.onCall(); if (p != null) p.node.hangUp(); break; }
                 case "switch": profiles.switchTo(a); break;
                 case "newIdentity": {
-                    String icon = node().setting("icon"), blue = node().setting("bluetooth");
+                    String icon = node().setting("icon"), blue = node().setting("bluetooth"), tone = node().setting("tone"), ring = node().setting("ring");
                     int n = profiles.all().size();
                     Profiles.Profile p = profiles.add(a);
                     // A different look by default, so it is obvious who you are being.
-                    p.node.setSetting("look", LOOKS[n % LOOKS.length]);
-                    p.node.setSetting("icon", icon);
-                    p.node.setSetting("bluetooth", blue);
+                    p.node.setSettings("look", LOOKS[n % LOOKS.length], "icon", icon, "bluetooth", blue, "tone", tone, "ring", ring);
                     break;
                 }
                 case "erase": profiles.erase(a); break;
@@ -93,17 +94,23 @@ public final class Api {
                 case "share": phone.share(a); break;
                 case "copy": phone.copy(a); break;
                 case "set":
-                    if (a.equals("wallet") || a.startsWith("mesh")) break;
+                    if (a.equals("wallet") || hidden(a)) break;
                     if (a.equals("bluetooth")) {
                         for (Profiles.Profile p : profiles.all()) p.node.setSetting(a, b);
                         profiles.bluetooth();
                         if (b.isEmpty()) phone.askBluetooth();
                         break;
                     }
+                    if (a.equals("tone") || a.equals("ring")) {
+                        if (!b.isEmpty() && !b.equals("none") && !tune(b)) throw new IllegalArgumentException("Unknown sound");
+                        for (Profiles.Profile p : profiles.all()) p.node.setSetting(a, b);
+                        break;
+                    }
                     if (!a.equals("icon")) { node().setSetting(a, b); break; }
                     for (Profiles.Profile p : profiles.all()) p.node.setSetting(a, b);
                     phone.icon(b);
                     break;
+                case "tune": return tune(a) ? obj("data", Base64.getEncoder().encodeToString(phone.tune(a))) : "{}";
                 case "look": phone.look(a, "1".equals(b)); break;
                 case "camera": phone.askCamera(); break;
                 case "mic":
@@ -120,12 +127,13 @@ public final class Api {
                     break;
                 }
                 case "download": node().download(a, "1".equals(b)); break;
+                case "join": node().join(a); break;
                 case "groupAdd": node().addToGroup(a, Arrays.asList(b.split(","))); break;
                 case "groupRemove": node().removeFromGroup(a, b); break;
                 case "groupAdmin": node().makeAdmin(a, b); break;
                 case "picture": node().setFace(a.isEmpty() ? null : Base64.getDecoder().decode(a)); break;
                 case "get":
-                    if (a.startsWith("mesh")) throw new IllegalArgumentException("Unknown action");
+                    if (hidden(a)) throw new IllegalArgumentException("Unknown action");
                     return obj("value", node().setting(a));
                 case "wallet": wallet(a, b); break;
                 case "plans": return obj("plans", plans(a.isEmpty() ? null : a));
@@ -148,12 +156,32 @@ public final class Api {
                 default: throw new IllegalArgumentException("Unknown action");
             }
             return "{}";
+        } catch (Node.Unsaved e) {
+            return obj("error", unsaved(method, a));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return obj("error", e.getMessage());
         } catch (java.io.IOException e) {
             return obj("error", "That could not be read.");
         } catch (Exception e) {
             return obj("error", "That did not work. Try again.");
+        }
+    }
+
+    private static boolean tune(String name) { return name.matches("(tone|ring)-[a-z]{1,20}"); }
+
+    /** Never shown to the screens. */
+    private static boolean hidden(String key) { return key.startsWith("mesh") || key.startsWith("ask:"); }
+
+    private String unsaved(String method, String a) {
+        switch (method) {
+            case "resetInvite": return "That did not work: the change could not be saved, so your old invite still works. Try again.";
+            case "remove": return node().isBlocked(a) ? Node.STILL_BLOCKED : Node.NOT_SAVED;
+            case "decline": return Node.STILL_BLOCKED;
+            case "send": case "sendFile": return "That could not be saved, so it was not sent. This phone may be full.";
+            case "saveAgain": return "It still cannot be saved. Make some space on this phone and try again.";
+            case "verify": return "That could not be saved, so they are still shown as before. Try again.";
+            case "accept": return "That could not be saved, so they are not a contact yet. Try again.";
+            default: return Node.NOT_SAVED;
         }
     }
 
@@ -174,33 +202,52 @@ public final class Api {
         if (!fresh && !Arrays.asList("sign", "reveal", "forget").contains(op)) throw new IllegalArgumentException("Unknown action");
         if (fresh && have) throw new IllegalStateException("This identity already has a wallet.");
         if (!fresh && !have) throw new IllegalStateException("This identity has no wallet yet.");
-        phone.confirm(op.equals("sign") ? "Confirm this payment" : op.equals("reveal") ? "Show the recovery phrase" : op.equals("forget") ? "Remove this wallet" : "Protect your wallet",
+        String[] q = quoted;
+        String detail = "";
+        if (op.equals("sign")) {
+            // What the phone asks about comes from the engine that signs, not from the screens. Never ask without saying what for.
+            if (q == null || jobs.get(job) != quotedFor || q[0].isEmpty() || q[1].isEmpty() || !q[0].equals(field(args, "id"))) { finish(job, obj("error", "That took a while and the numbers may have changed. Start the payment again.")); return; }
+            detail = q[1];
+        }
+        phone.confirm(op.equals("sign") ? detail : op.equals("reveal") ? "Show the recovery phrase" : op.equals("forget") ? "Remove this wallet" : "Protect your wallet",
                 new Runnable() { public void run() {
                     try {
                         if (op.equals("create") || op.equals("restore")) phone.engine(p, job, op, args, "");
                         else if (op.equals("sign")) phone.engine(p, job, op, args, p.vault.getPhrase());
                         else if (op.equals("reveal")) finish(job, obj("phrase", p.vault.getPhrase()));
                         else {
-                            p.vault.forgetPhrase();
-                            for (String s : new String[]{"wallet", "walletBtc", "walletLog", "walletSafe"}) p.node.setSetting(s, "");
-                            finish(job, "{}");
+                            p.node.setSettings("wallet", "", "walletBtc", "", "walletLog", "", "walletSafe", "");
+                            try { p.vault.forgetPhrase(); finish(job, "{}"); }
+                            catch (Exception e) { finish(job, obj("error", "The wallet is gone from Strata, but its file could not be deleted from this phone.")); }
                         }
+                    } catch (Node.Unsaved e) { finish(job, obj("error", Node.NOT_SAVED));
                     } catch (Exception e) { finish(job, obj("error", "The wallet's key could not be used. If you changed or removed this phone's screen lock, restore the wallet from its recovery phrase.")); }
                 } }, new Refused() { public void because(String text) { finish(job, obj("error", text)); } });
+    }
+
+    /** The last payment the engine worked out, which is the only one it will sign: its number, and what it does in words. */
+    private volatile String[] quoted;
+    private volatile Profiles.Profile quotedFor;
+
+    private static String field(String json, String name) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"" + name + "\":\"([^\"\\\\]*)\"").matcher(json);
+        return m.find() ? m.group(1) : "";
     }
 
     /** From the engine. phrase is only set when one was just made or restored. */
     public void walletDone(String job, String result, String phrase) {
         Profiles.Profile p = jobs.get(job);
         if (p == null) return;
+        if ("quote".equals(jobOps.get(job))) { quotedFor = p; quoted = new String[]{field(result, "id"), field(result, "prompt")}; }
         if (!phrase.isEmpty()) {
             String op = jobOps.get(job);
             if (!"create".equals(op) && !"restore".equals(op)) return;
             try {
                 p.vault.putPhrase(phrase);
-                p.node.setSetting("wallet", result);
-                if ("restore".equals(op)) p.node.setSetting("walletSafe", "1");
-            } catch (Exception e) { result = obj("error", "The wallet could not be stored safely, so it was not created."); }
+                if ("restore".equals(op)) p.node.setSettings("wallet", result, "walletSafe", "1"); else p.node.setSetting("wallet", result);
+            } catch (Exception e) {
+                try { p.vault.forgetPhrase(); } catch (Exception again) { /* locked with a key of its own */ }
+                result = obj("error", "The wallet could not be stored safely, so it was not created."); }
         }
         finish(job, result);
     }
@@ -302,7 +349,7 @@ public final class Api {
         for (Contact c : node().contacts()) if (c.direct) chats.add(summary(c.fp, c.name, null, c));
         for (Contact c : node().requests()) requests.add(person(c));
         return obj("locked", false, "name", node().name(), "fp", node().myFp, "pic", node().myFace(), "tor", node().torPercent(), "ready", node().ready(),
-                "look", node().setting("look"), "wallet", !node().setting("wallet").isEmpty(), "icon", node().setting("icon"), "internet", node().hasNetwork(),
+                "look", node().setting("look"), "tone", node().setting("tone"), "ring", node().setting("ring"), "wallet", !node().setting("wallet").isEmpty(), "icon", node().setting("icon"), "internet", node().hasNetwork(), "unsaved", node().unsaved(),
                 "bluetooth", new Raw(obj("on", !node().setting("bluetooth").equals("off"), "state", profiles.radioState(), "near", node().nearCount())), "chats", chats, "requests", requests, "identities", people, "identity", profiles.current().id, "call", new Raw(call));
     }
 
@@ -310,10 +357,11 @@ public final class Api {
 
     private String summary(String id, String name, Group g, Contact c) {
         List<Message> h = node().history(id);
-        Message m = h.isEmpty() ? null : h.get(h.size() - 1);
-        return obj("id", id, "pic", node().faceOf(id), "name", name, "group", g != null, "out", g != null && g.out, "admin", g != null && g.creator.equals(node().myFp) && g.members.size() > 1, "size", g == null ? 0 : g.members.size(), "online", g == null && node().online(id), "nearby", node().isNearby(id),
+        String by = node().invitedBy(id);
+        Message m = h.isEmpty() || by != null ? null : h.get(h.size() - 1);
+        return obj("id", id, "by", by == null ? "" : by, "pic", node().faceOf(id), "name", name, "group", g != null, "out", g != null && g.out, "admin", g != null && g.creator.equals(node().myFp) && g.members.size() > 1, "size", g == null ? 0 : g.members.size(), "online", g == null && node().online(id), "nearby", node().isNearby(id),
                 "accepted", c == null || c.accepted, "verified", c != null && c.verified, "unread", node().unread(id), "hidden", node().hidden(id),
-                "text", preview(m), "time", m == null ? 0L : m.time,
+                "text", by != null ? "Invited by " + by : preview(m), "time", m == null ? 0L : m.time,
                 "mine", m != null && m.from.equals(node().myFp), "note", m != null && m.note, "from", m == null ? "" : node().title(m.from));
     }
 
@@ -329,9 +377,10 @@ public final class Api {
         }
         if (g != null) for (String f : g.members) {
             boolean me = f.equals(node().myFp);
-            members.add(obj("fp", f, "pic", node().faceOf(f), "admin", f.equals(g.creator), "name", me ? node().name() : node().title(f), "me", me, "online", me || node().online(f)));
+            members.add(obj("fp", f, "pic", node().faceOf(f), "admin", f.equals(g.creator), "name", me ? node().name() : node().title(f), "me", me, "known", me || node().contact(f) != null && node().contact(f).direct, "online", me || node().online(f)));
         }
-        return obj("id", id, "pic", node().faceOf(id), "name", node().title(id), "group", g != null, "out", g != null && g.out, "admin", g != null && g.creator.equals(node().myFp), "members", members, "online", g == null && node().online(id), "nearby", node().isNearby(id),
+        String by = node().invitedBy(id);
+        return obj("id", id, "by", by == null ? "" : by, "pic", node().faceOf(id), "name", node().title(id), "group", g != null, "out", g != null && g.out, "admin", g != null && g.creator.equals(node().myFp), "members", members, "online", g == null && node().online(id), "nearby", node().isNearby(id),
                 "accepted", c == null || c.accepted, "verified", c != null && c.verified, "plans", plans(id), "messages", messages);
     }
 

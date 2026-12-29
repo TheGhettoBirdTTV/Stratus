@@ -12,7 +12,9 @@ import java.util.concurrent.atomic.*;
 public class UiServer {
     static final class Vault implements Profiles.Vault {
         final KeyPair kp; byte[] blob;
-        Vault() throws Exception {
+        final Phone on;
+        Vault(Phone on) throws Exception {
+            this.on = on;
             KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
             g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
             kp = g.generateKeyPair();
@@ -20,10 +22,11 @@ public class UiServer {
         public byte[] publicKey() { return kp.getPublic().getEncoded(); }
         public byte[] signDigest(byte[] d) throws Exception { Signature s = Signature.getInstance("NONEwithECDSA"); s.initSign(kp.getPrivate()); s.update(d); return s.sign(); }
         public byte[] load() { return blob; }
-        public void save(byte[] b) { blob = b; }
+        public void save(byte[] b) throws IOException { if (on.full) throw new IOException("no space"); blob = b; }
         final Map<String, byte[]> disk = new java.util.concurrent.ConcurrentHashMap<>();
         public void putPiece(String b, int i, byte[] d) { disk.put(b + "/" + i, d.clone()); }
         public byte[] getPiece(String b, int i) throws IOException { byte[] d = disk.get(b + "/" + i); if (d == null) throw new IOException("missing"); return d; }
+        public void finishBlob(String b) { }
         public void deleteBlob(String b) { disk.keySet().removeIf(k -> k.startsWith(b)); }
         public void keepBlobs(Set<String> n) { disk.keySet().removeIf(k -> !n.contains(k.split("/")[0])); }
         volatile String words = "";
@@ -36,17 +39,21 @@ public class UiServer {
         final Profiles profiles; final Api api; String index;
         final AtomicInteger version = new AtomicInteger();
         final List<String> log = Collections.synchronizedList(new ArrayList<String>());
-        volatile boolean mute, loud, lock;
+        volatile boolean mute, loud, lock, full;
         Phone(String net, String torExe, String conf) throws Exception {
             profiles = new Profiles(this, this);
             api = new Api(profiles, this);
             profiles.start(net, torExe, new Tor.Paths(Files.createTempDirectory("p").toFile()), (int) ProcessHandle.current().pid(), conf);
             profiles.bluetooth();
         }
-        public Profiles.Vault open(String id) throws Exception { return new Vault(); }
+        public Profiles.Vault open(String id, boolean fresh) throws Exception { return new Vault(this); }
+        String erasing;
+        public String loadErasing() { return erasing; }
+        public void saveErasing(String s) throws IOException { if (full) throw new IOException("no space"); erasing = s; }
+        public List<String> found() { return new ArrayList<>(); }
         public void erase(String id) { log.add("erase " + id); }
         public String loadIndex() { return index; }
-        public void saveIndex(String s) { index = s; }
+        public void saveIndex(String s) throws IOException { if (full) throw new IOException("no space"); index = s; }
         public void changed() { version.incrementAndGet(); }
         public void message(Message m) { version.incrementAndGet(); }
         public void request(String n) { log.add("request " + n); version.incrementAndGet(); }
@@ -72,6 +79,7 @@ public class UiServer {
         public void askBluetooth() { log.add("askBluetooth"); }
         public void askMic() { log.add("mic"); }
         public void save(String b, String n, String t) { log.add("save " + n + " " + t); }
+        public byte[] tune(String n) throws IOException { return Files.readAllBytes(Paths.get("assets/ui/" + n + ".wav")); }
         public boolean locked() { return lock; }
         final Queue<String> todo = new java.util.concurrent.ConcurrentLinkedQueue<>();  // for ui.py: script to run in the vault page, or in the main one
         volatile boolean refuse; volatile Profiles.Profile owner;
@@ -96,6 +104,7 @@ public class UiServer {
             if (m.equals("#version")) r = "" + p.version.get();
             else if (m.equals("#log")) r = String.join("\u0001", p.log);
             else if (m.equals("#lock")) { p.lock = b.equals("1"); r = ""; }
+            else if (m.equals("#full")) { p.full = b.equals("1"); r = ""; }
             else if (m.equals("#todo")) { r = p.todo.poll(); if (r == null) r = ""; }
             else if (m.equals("#refuse")) { p.refuse = b.equals("1"); r = ""; }
             else if (m.equals("#done")) { String[] f = c.split("\u0001", -1); p.api.walletDone(b, f[0], f[1]); r = ""; }

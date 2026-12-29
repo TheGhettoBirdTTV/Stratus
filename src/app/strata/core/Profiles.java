@@ -19,16 +19,22 @@ public final class Profiles {
         /** The wallet's recovery phrase. Both need the user to have unlocked the phone moments ago (Api.Platform.confirm). */
         void putPhrase(String phrase) throws Exception;
         String getPhrase() throws Exception;
-        void forgetPhrase();
+        void forgetPhrase() throws Exception;
     }
 
     public interface Home {
-        Vault open(String id) throws Exception;
-        /** Destroys the keys and everything stored. */
-        void erase(String id);
-        /** Which identities exist: ids only. */
-        String loadIndex();
-        void saveIndex(String index);
+        /** fresh: make its keys. Otherwise they must be there already: never quietly new ones in place of someone's own. */
+        Vault open(String id, boolean fresh) throws Exception;
+        /** Destroys the keys and everything stored. Throws if something could not be deleted. */
+        void erase(String id) throws Exception;
+        /** Which identities exist (ids only), or null if that was never stored. Throws if it is there but cannot be read. */
+        String loadIndex() throws IOException;
+        void saveIndex(String index) throws IOException;
+        /** Identities whose removal was begun, the same way. */
+        String loadErasing() throws IOException;
+        void saveErasing(String ids) throws IOException;
+        /** Every identity there are keys for, listed or not. */
+        List<String> found();
     }
 
     public interface Listener {
@@ -69,22 +75,65 @@ public final class Profiles {
         this.paths = paths;
         tor = new Tor(torExe, paths, ownerPid, torConfig);
         String index = home.loadIndex();
-        String[] lines = (index == null || index.trim().isEmpty() ? FIRST + "\n" + FIRST : index.trim()).split("\n");  // the current one, then all
-        for (int i = 1; i < lines.length; i++) {
-            Profile p = open(lines[i]);
-            if (current == null || p.id.equals(lines[0])) current = p;
+        List<String> ids = readIndex(index);  // the current one, then all
+        boolean first = index == null && home.found().isEmpty();
+        for (String id : ids.subList(1, ids.size())) {
+            Profile p = open(id, first);
+            if (current == null || p.id.equals(ids.get(0))) current = p;
         }
+        try { saveIndex(); } catch (IOException e) { if (index == null) throw e; }
         for (Profile p : all) tor.add(p.paths, p.node);
+        // Finish what was interrupted, now that the index is known to be good.
+        try { finishErasing(); } catch (Exception e) { /* next time */ }
         tor.start();
     }
+
+    private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[0-9a-f]{8}|" + FIRST);
+
+    /**
+     * A missing index is a first start only if there are no identities either. A damaged one is rebuilt from what is there.
+     * Nothing is ever deleted because the index does not mention it: the index itself may be what went wrong.
+     */
+    private List<String> readIndex(String index) throws IOException {
+        List<String> ids = words(index);
+        boolean good = ids.size() > 1 && ids.size() <= 1 + MAX && ids.lastIndexOf(ids.get(0)) > 0 && new HashSet<String>(ids).size() == ids.size() - 1;
+        for (String id : ids) good &= NAME.matcher(id).matches();
+        if (good) return ids;
+        List<String> found = new ArrayList<String>(home.found());
+        found.removeAll(words(home.loadErasing()));
+        if (found.isEmpty() && !ids.isEmpty()) throw new IOException("The list of identities is damaged.");
+        if (found.size() > MAX) throw new IOException("The list of identities is damaged, and there are more of them than there can be.");
+        if (found.isEmpty()) found.add(FIRST);
+        found.add(0, found.contains(FIRST) ? FIRST : found.get(0));
+        return found;
+    }
+
+    private static List<String> words(String s) { return s == null || s.trim().isEmpty() ? new ArrayList<String>() : new ArrayList<String>(Arrays.asList(s.trim().split("\\s+"))); }
+
+    /** Deletes every identity whose removal was begun and that is out of the index. What fails is tried again next time. */
+    private void finishErasing() throws Exception {
+        List<String> begun = words(home.loadErasing()), left = new ArrayList<String>();
+        if (begun.isEmpty()) return;
+        Exception failed = null;
+        for (String id : begun) {
+            boolean used = !NAME.matcher(id).matches();
+            for (Profile p : all) used |= p.id.equals(id);
+            if (used) continue;  // the removal never got as far as the index
+            try { home.erase(id); (id.equals(FIRST) ? paths : paths.of(id)).erase(); } catch (Exception e) { failed = e; left.add(id); }
+        }
+        home.saveErasing(join(left));
+        if (failed != null) throw failed;
+    }
+
+    private static String join(List<String> l) { StringBuilder s = new StringBuilder(); for (String x : l) s.append(s.length() == 0 ? "" : "\n").append(x); return s.toString(); }
 
     public synchronized void stop() {
         if (tor != null) tor.stop();
         for (Profile p : all) p.node.stop();
     }
 
-    private Profile open(String id) throws Exception {
-        Vault v = home.open(id);
+    private Profile open(String id, boolean fresh) throws Exception {
+        Vault v = home.open(id, fresh);
         final Node[] self = new Node[1];
         Node n = new Node(v, v, new Node.Listener() {
             public void changed() { listener.changed(); }
@@ -107,10 +156,19 @@ public final class Profiles {
         return p;
     }
 
-    private void saveIndex() {
-        StringBuilder s = new StringBuilder(current.id);
-        for (Profile p : all) s.append('\n').append(p.id);
-        home.saveIndex(s.toString());
+    /** Takes back an identity that was just opened and could not be recorded. */
+    private void undo(Profile p) {
+        all.remove(p);
+        tor.remove(p.paths);
+        p.node.stop();
+        try { home.erase(p.id); p.paths.erase(); } catch (Exception e) { /* empty, and in no list */ }
+    }
+
+    private void saveIndex() throws IOException {
+        List<String> l = new ArrayList<String>();
+        l.add(current.id);
+        for (Profile p : all) l.add(p.id);
+        home.saveIndex(join(l));
     }
 
     public List<Profile> all() { return new ArrayList<Profile>(all); }
@@ -122,7 +180,12 @@ public final class Profiles {
     }
 
     public void switchTo(String id) {
-        synchronized (this) { current = find(id); saveIndex(); moveMesh(); }
+        synchronized (this) {
+            Profile was = current;
+            current = find(id);
+            try { saveIndex(); } catch (IOException e) { current = was; throw new Node.Unsaved(e); }
+            moveMesh();
+        }
         listener.changed();
     }
 
@@ -132,43 +195,59 @@ public final class Profiles {
         synchronized (this) {
             if (name.trim().isEmpty()) throw new IllegalArgumentException("Give it a name first.");
             if (all.size() >= MAX) throw new IllegalArgumentException("You can have " + MAX + " identities on one phone.");
-            try { p = open(Crypto.hex(Crypto.random(4))); }
+            Profile was = current;
+            try { p = open(Crypto.hex(Crypto.random(4)), true); }
             catch (Exception e) { throw new IllegalStateException("That identity could not be created."); }
-            p.node.setName(name);
             tor.add(p.paths, p.node);
-            p.node.reloadTor();
             current = p;
-            saveIndex();
+            try { p.node.setName(name); saveIndex(); }
+            catch (Exception e) {
+                current = was;
+                undo(p);
+                throw new IllegalStateException("That identity could not be saved, so it was not created. This phone may be full.");
+            }
+            p.node.reloadTor();
             moveMesh();
         }
         listener.changed();
         return p;
     }
 
-    /** Erases an identity for good. Erasing the only one leaves a blank one to start again with. */
-    public void erase(String id) throws Exception {
+    /**
+     * Removes an identity. Erasing the only one leaves a blank one to start again with. First it is noted that this was
+     * begun, then the index forgets it, and only then is anything deleted, so that it can be finished after an interruption
+     * and no other identity is ever touched.
+     */
+    public void erase(String id) {
+        boolean clean = true;
         synchronized (this) {
-            Profile p = find(id);
+            Profile p = find(id), was = current, blank = null;
             p.node.hangUp();
-            all.remove(p);
-            tor.remove(p.paths);
-            boolean last = all.isEmpty();
-            // Forget it in the index before destroying anything, so a crash half way cannot leave a broken identity behind.
-            if (last) current = null; else { if (current == p) current = all.get(0); saveIndex(); }
-            if (!last) all.get(0).node.reloadTor();
-            p.node.stop();
-            home.erase(id);
-            p.paths.erase();
-            if (last) {
-                current = open(Crypto.hex(Crypto.random(4)));
-                tor.add(current.paths, current.node);
-                current.node.reloadTor();
+            List<Profile> before = new ArrayList<Profile>(all);
+            try {
+                List<String> begun = words(home.loadErasing());
+                if (!begun.contains(id)) begun.add(id);
+                home.saveErasing(join(begun));
+                if (before.size() == 1) { blank = open(Crypto.hex(Crypto.random(4)), true); tor.add(blank.paths, blank.node); }
+                all.remove(p);
+                if (current == p) current = all.get(0);
                 saveIndex();
+            } catch (Exception e) {
+                current = was;
+                if (blank != null) undo(blank);
+                all.clear();
+                all.addAll(before);
+                throw new IllegalStateException("That could not be saved, so nothing was erased. Try again.");
             }
+            tor.remove(p.paths);
+            current.node.reloadTor();
+            p.node.stop();
             moveMesh();
+            try { finishErasing(); } catch (Exception e) { clean = false; }
         }
         listener.changed();
         listener.callChanged();
+        if (!clean) throw new IllegalStateException("It is gone from Strata, but some of its files could not be deleted yet. Strata tries again the next time it starts.");
     }
 
     // ---- the Bluetooth backup ----

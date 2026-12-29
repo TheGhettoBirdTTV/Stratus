@@ -54,8 +54,25 @@ final class NetProcess {
 
     void stop() { process.destroy(); }
 
+    private Thread holder;
+    private final List<Object[]> held = new ArrayList<Object[]>();  // {type, bytes}
+
+    /** Until letGo, what this thread sends waits. Other threads go on as usual. */
+    synchronized void hold() { holder = Thread.currentThread(); }
+
+    /** Sends what was waiting; unless all, without records, permissions and Bluetooth keys, which tell others of a change. */
+    synchronized void letGo(boolean all) {
+        holder = null;
+        for (Object[] h : held) { int type = (Integer) h[0]; if (all || type != 2 && type != 4 && type != 13) write(type, (byte[]) h[1]); }
+        held.clear();
+    }
+
     private synchronized void send(int type, Wire.Writer w) {
         byte[] b = Wire.build(w);
+        if (holder == Thread.currentThread()) held.add(new Object[]{type, b}); else write(type, b);
+    }
+
+    private void write(int type, byte[] b) {
         try {
             out.writeInt(b.length + 1);
             out.writeByte(type);

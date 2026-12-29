@@ -31,57 +31,49 @@ final class Keys implements Profiles.Vault {
         return id.equals(Profiles.FIRST) ? c.getFilesDir() : new File(new File(c.getFilesDir(), "identities"), id);
     }
 
-    /** Destroys the keys first: without them, whatever is left on the storage chip is noise. */
-    static void erase(Context c, String id) {
-        try {
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
-            ks.deleteEntry(alias(id));
-            ks.deleteEntry("wallet-" + id);
-        } catch (Exception e) { android.util.Log.w("Strata", "key not deleted", e); }
-        File dir = folder(c, id), blobs = new File(dir, "blobs");
-        new File(dir, "datakey.bin").delete();
-        new File(dir, "phrase.bin").delete();
-        new File(dir, "phrase.bin.tmp").delete();
-        new File(dir, "store.bin").delete();
-        new File(dir, "store.bin.tmp").delete();
+    /** Destroys the keys first. It makes no promise about what the storage chip itself still holds. */
+    static void erase(Context c, String id) throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        ks.deleteEntry(alias(id));
+        ks.deleteEntry("wallet-" + id);
+        eraseFiles(c.getFilesDir(), id);
+    }
+
+    static void eraseFiles(File files, String id) throws IOException {
+        File dir = id.equals(Profiles.FIRST) ? files : new File(new File(files, "identities"), id), blobs = new File(dir, "blobs");
+        boolean clean = true;
+        for (String name : new String[]{"datakey.bin", "phrase.bin", "store.bin"}) clean &= gone(new File(dir, name)) & gone(new File(dir, name + ".tmp"));
         File[] all = blobs.listFiles();
-        if (all != null) for (File f : all) f.delete();
-        blobs.delete();
-        if (!id.equals(Profiles.FIRST)) dir.delete();
+        if (all != null) for (File f : all) clean &= gone(f);
+        clean &= gone(blobs);
+        if (!id.equals(Profiles.FIRST)) clean &= gone(dir);
+        if (!clean) throw new IOException("not everything could be deleted");
     }
 
-    /** Which identities exist. Anything on disk that is not listed is left over from an interrupted erase. */
-    static String loadIndex(Context c) {
-        try {
-            String s = new String(read(new File(c.getFilesDir(), "identities.txt")), "UTF-8");
-            for (String id : leftovers(c.getFilesDir(), s)) erase(c, id);
-            return s;
-        } catch (IOException e) { return null; }
+    private static boolean gone(File f) { return f.delete() || !f.exists(); }
+
+    /** Null if it was never written; an exception if it is there and cannot be read. */
+    static String loadList(File f) throws IOException { return f.exists() ? new String(read(f), "UTF-8") : null; }
+    static void saveList(File f, String s) throws IOException { write(f, Crypto.utf8(s)); }
+
+    /** Every identity with a key on this phone. */
+    static java.util.List<String> found(File files) {
+        java.util.List<String> r = new java.util.ArrayList<String>();
+        if (new File(files, "datakey.bin").exists()) r.add(Profiles.FIRST);
+        String[] all = new File(files, "identities").list();
+        if (all != null) { Arrays.sort(all); for (String id : all) if (new File(files, "identities/" + id + "/datakey.bin").exists()) r.add(id); }
+        return r;
     }
 
-    /** Never guesses: with an index that does not name at least one identity we actually have, nothing is a leftover. */
-    static java.util.List<String> leftovers(File files, String index) {
-        java.util.List<String> known = Arrays.asList(index.trim().split("\n")), out = new java.util.ArrayList<String>();
-        String[] found = new File(files, "identities").list();
-        java.util.List<String> have = new java.util.ArrayList<String>(found == null ? new java.util.ArrayList<String>() : Arrays.asList(found));
-        if (new File(files, "store.bin").exists()) have.add(Profiles.FIRST);
-        if (known.size() < 2 || !have.contains(known.get(0))) return out;
-        for (String id : have) if (!known.contains(id)) out.add(id);
-        return out;
-    }
-
-    static void saveIndex(Context c, String s) {
-        try { write(new File(c.getFilesDir(), "identities.txt"), Crypto.utf8(s)); }
-        catch (IOException e) { android.util.Log.e("Strata", "index not saved", e); }
-    }
-
-    Keys(Context context, String id) throws Exception {
+    Keys(Context context, String id, boolean fresh) throws Exception {
         String alias = alias(id);
         File dir = folder(context, id);
         dir.mkdirs();
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
+        if (!fresh && !(ks.containsAlias(alias) && ks.containsAlias("wrap") && new File(dir, "datakey.bin").exists()))
+            throw new IOException("This identity's keys are missing from the phone's key store.");
         if (!ks.containsAlias(alias)) {
             KeyPairGenerator g = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
             g.initialize(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
@@ -145,15 +137,13 @@ final class Keys implements Profiles.Vault {
         }
     }
 
-    public void save(byte[] data) {
+    public void save(byte[] data) throws IOException {
         try {
             byte[] iv = Crypto.random(12);
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.ENCRYPT_MODE, dataKey, new GCMParameterSpec(128, iv));
             write(file, join(iv, c.doFinal(data)));
-        } catch (Exception e) {
-            android.util.Log.e("Strata", "save failed", e);
-        }
+        } catch (GeneralSecurityException e) { throw new IOException(e); }
     }
 
     // ---- attachments: one file each, every piece sealed on its own and bound to its place ----
@@ -193,6 +183,10 @@ final class Keys implements Profiles.Vault {
         } catch (GeneralSecurityException e) { throw new IOException(e); }
     }
 
+    public void finishBlob(String name) throws IOException {
+        try (RandomAccessFile f = new RandomAccessFile(blob(name), "rw")) { f.getFD().sync(); }
+    }
+
     public void deleteBlob(String name) { blob(name).delete(); }
 
     public void keepBlobs(java.util.Set<String> names) {
@@ -222,13 +216,11 @@ final class Keys implements Profiles.Vault {
         return new String(c.doFinal(b, 12, b.length - 12), "UTF-8");
     }
 
-    public void forgetPhrase() {
-        try {
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
-            ks.deleteEntry(phraseAlias);
-        } catch (Exception e) { android.util.Log.w("Strata", "key not deleted", e); }
-        phrase.delete();
+    public void forgetPhrase() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        ks.deleteEntry(phraseAlias);
+        if (!gone(phrase)) throw new IOException("not deleted");
     }
 
     private static byte[] join(byte[] a, byte[] b) {
@@ -243,9 +235,23 @@ final class Keys implements Profiles.Vault {
         return b;
     }
 
+    /** The new contents or the old ones, never half of each, whatever fails. */
     private static void write(File f, byte[] b) throws IOException {
         File tmp = new File(f.getPath() + ".tmp");
-        try (FileOutputStream o = new FileOutputStream(tmp)) { o.write(b); o.getFD().sync(); }
-        if (!tmp.renameTo(f)) throw new IOException("rename failed");
+        try {
+            try (FileOutputStream o = new FileOutputStream(tmp)) { o.write(b); o.getFD().sync(); }
+            if (!tmp.renameTo(f)) throw new IOException("rename failed");
+        } catch (IOException e) { tmp.delete(); throw e; }
+        syncFolder(f.getParentFile());
+    }
+
+    /** Makes the rename itself survive a power cut. Where a system will not open folders, there is nothing more to do. */
+    private static void syncFolder(File dir) throws IOException {
+        java.io.FileDescriptor d;
+        try { d = android.system.Os.open(dir.getPath(), android.system.OsConstants.O_RDONLY, 0); }
+        catch (android.system.ErrnoException | RuntimeException e) { return; }
+        try { android.system.Os.fsync(d); }
+        catch (android.system.ErrnoException e) { if (e.errno != android.system.OsConstants.EINVAL) throw new IOException(e); }
+        finally { try { android.system.Os.close(d); } catch (android.system.ErrnoException e) { /* closed enough */ } }
     }
 }

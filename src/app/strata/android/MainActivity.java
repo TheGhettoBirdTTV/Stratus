@@ -282,6 +282,17 @@ public final class MainActivity extends Activity implements Api.Platform {
     // ---- Api.Platform (called on the web view's thread) ----
 
     public boolean locked() { return ((KeyguardManager) getSystemService(KEYGUARD_SERVICE)).isKeyguardLocked(); }
+    public byte[] tune(String name) throws IOException {
+        int id = getResources().getIdentifier(name.replace('-', '_'), "raw", getPackageName());
+        if (id == 0) throw new IOException("no such sound");
+        try (InputStream in = getResources().openRawResource(id)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] b = new byte[16384];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            return out.toByteArray();
+        }
+    }
+
     public boolean muted() { return service.audio.muted; }
     public boolean speaker() { return service.audio.speaker; }
     public void setMuted(boolean on) { service.audio.muted = on; }

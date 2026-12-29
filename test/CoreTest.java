@@ -46,6 +46,7 @@ public class CoreTest {
         final java.util.concurrent.atomic.AtomicInteger puts = new java.util.concurrent.atomic.AtomicInteger();
         public void putPiece(String b, int i, byte[] d) { puts.incrementAndGet(); disk.put(b + "/" + i, d.clone()); }
         public byte[] getPiece(String b, int i) throws IOException { byte[] d = disk.get(b + "/" + i); if (d == null) throw new IOException("missing"); return d; }
+        public void finishBlob(String b) { }
         public void deleteBlob(String b) { disk.keySet().removeIf(k -> k.startsWith(b)); }
         public void keepBlobs(Set<String> n) { disk.keySet().removeIf(k -> !n.contains(k.split("/")[0])); }
         void boot() throws Exception {
@@ -84,7 +85,8 @@ public class CoreTest {
             public void save(byte[] b) { blob = b; }
             public void putPiece(String b, int i, byte[] d) { disk.put(b + "/" + i, d); }
             public byte[] getPiece(String b, int i) throws IOException { byte[] d = disk.get(b + "/" + i); if (d == null) throw new IOException(); return d; }
-            public void deleteBlob(String b) { disk.keySet().removeIf(k -> k.startsWith(b)); }
+            public void finishBlob(String b) { }
+        public void deleteBlob(String b) { disk.keySet().removeIf(k -> k.startsWith(b)); }
             public void keepBlobs(Set<String> n) { }
             volatile String words = "";
             public void putPhrase(String p) { words = p; }
@@ -92,10 +94,13 @@ public class CoreTest {
             public void forgetPhrase() { words = ""; }
         }
         final Map<String, Safe> safes = new ConcurrentHashMap<>();
-        final File dir; String index; Profiles p;
+        final File dir; String index, erasing; Profiles p;
         Multi() throws Exception { dir = Files.createTempDirectory("m").toFile(); boot(); }
         void boot() throws Exception { p = new Profiles(this, this); p.start(netExe, torExe, new Tor.Paths(dir), (int) ProcessHandle.current().pid(), torConf); }
-        public Profiles.Vault open(String id) throws Exception { Safe s = safes.get(id); if (s == null) safes.put(id, s = new Safe()); return s; }
+        public String loadErasing() { return erasing; }
+        public void saveErasing(String s) { erasing = s; }
+        public List<String> found() { return new ArrayList<>(safes.keySet()); }
+        public Profiles.Vault open(String id, boolean fresh) throws Exception { Safe s = safes.get(id); if (s == null) safes.put(id, s = new Safe()); return s; }
         public void erase(String id) { safes.remove(id); }
         public String loadIndex() { return index; }
         public void saveIndex(String s) { index = s; }
@@ -111,6 +116,9 @@ public class CoreTest {
             }
         }
     }
+
+    /** Accepts an invitation to a group as soon as it is here. */
+    static boolean joined(Node n, String gid) { if (n.group(gid) == null) return false; n.join(gid); return !n.group(gid).out; }
 
     static boolean has(Node n, String chat, String text) { return n.history(chat).stream().anyMatch(m -> m.text.equals(text)); }
 
@@ -145,6 +153,7 @@ public class CoreTest {
 
         Group g = a.node.createGroup("Crew", Arrays.asList(B));
         await(30, () -> b.node.group(g.id) != null, "group of two");
+        check("Ann".equals(b.node.invitedBy(g.id)), "Ben is asked first"); b.node.join(g.id);
         a.node.sendText(g.id, "before cat");
         await(30, () -> has(b.node, g.id, "before cat"), "talking");
         // Tasks and meetings. HOUR is long enough that nothing falls due by itself.
@@ -167,7 +176,7 @@ public class CoreTest {
         check(a.node.nextReminder() == 0 && plan(a.node, task).title.equals("Book the venue") && a.node.plans(g.id).size() == 1, "no reminders once done; forged tasks and changes were ignored");
         check(!b.node.savePlan("", "", true, "Dentist", "", due, 30).isEmpty() && b.node.plans(null).size() == 2, "a private entry");
         a.node.addToGroup(g.id, Arrays.asList(C));
-        await(30, () -> c.node.group(g.id) != null && b.node.group(g.id).members.contains(C), "Cat is added later, and Ben learns of it");
+        await(30, () -> joined(c.node, g.id) && b.node.group(g.id).members.contains(C), "Cat is added later, and Ben learns of it");
         await(30, () -> plan(c.node, task) != null && B.equals(c.node.doneBy(plan(c.node, task))), "she gets the group's tasks, finished ones as such");
         check(c.news.isEmpty() && c.node.unread(g.id) == 0, "without a burst of notifications");
         c.node.markPlan(task, 0);
@@ -223,7 +232,7 @@ public class CoreTest {
         Thread.sleep(1500);
         check(!has(c.node, g.id, "secret from cat") && !has(a.node, g.id, "let me in"), "nothing passes to or from her");
         a.node.addToGroup(g.id, Arrays.asList(C, D));
-        await(60, () -> !c.node.group(g.id).out && d.node.group(g.id) != null && b.node.group(g.id).members.size() == 4, "added back, with Dan");
+        await(60, () -> joined(c.node, g.id) && joined(d.node, g.id) && b.node.group(g.id).members.size() == 4, "added back, with Dan");
         c.node.sendText(g.id, "back"); await(60, () -> has(b.node, g.id, "back") && has(d.node, g.id, "back"), "and heard by all");
 
         // Leaving, also while someone is offline.
@@ -404,7 +413,7 @@ public class CoreTest {
         check(al.got.size() == 1 && al.node.requests().isEmpty() && !al.node.online(eve.node.myFp), "declined person cannot ask again");
 
         Group grp = al.node.createGroup("Crew", Arrays.asList(bo.node.myFp, cy.node.myFp));
-        await(60, () -> bo.node.group(grp.id) != null && cy.node.group(grp.id) != null, "group reaches members");
+        await(60, () -> joined(bo.node, grp.id) && joined(cy.node, grp.id), "group reaches members");
         bo.node.sendText(grp.id, "bob to all");
         await(180, () -> al.got.contains("bob to all") && cy.got.contains("bob to all"), "group message between members who never swapped invites");
         cy.node.sendText(bo.node.myFp, "psst");
