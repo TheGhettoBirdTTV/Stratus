@@ -204,7 +204,10 @@ func talk(t *testing.T, a, b *phone, size int) time.Duration {
 		}
 		return false
 	})
-	t.Logf("%s to %s: %d hops, connected in %.1fs, %d bytes in %.1fs", a.name, b.name, a.near[b.fp], took.Seconds(), size, time.Since(began).Seconds())
+	a.mu.Lock()
+	hops := a.near[b.fp]
+	a.mu.Unlock()
+	t.Logf("%s to %s: %d hops, connected in %.1fs, %d bytes in %.1fs", a.name, b.name, hops, took.Seconds(), size, time.Since(began).Seconds())
 	return took
 }
 
@@ -241,8 +244,11 @@ func TestMeshRelays(t *testing.T) {
 		join(line[i], line[i+1], 100, .01)
 	}
 	talk(t, a, b, 8000)
-	if a.near[b.fp] != 6 {
-		t.Error("expected six hops, not", a.near[b.fp])
+	a.mu.Lock()
+	hops := a.near[b.fp]
+	a.mu.Unlock()
+	if hops != 6 {
+		t.Error("expected six hops, not", hops)
 	}
 	for _, s := range line[1:6] {
 		s.mu.Lock()

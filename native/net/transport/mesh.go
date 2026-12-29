@@ -19,7 +19,8 @@ import (
 // order, over each.
 //
 // Finding people: a device announces a beacon, an HMAC of the current ten minutes under a random key that only its
-// contacts have. They recognise it; to anyone else it is noise that keeps changing.
+// contacts have. They recognise it; to anyone else it is noise that keeps changing. A connection is only answered if the
+// caller has that key too (hidden.go), so that nobody learns who we are by trying.
 
 const (
 	maxHops       = 7
@@ -71,6 +72,7 @@ type nearby struct {
 	at   addr
 	seen time.Time
 	hops int
+	key  []byte // the one we recognised them by
 }
 
 type mesh struct {
@@ -100,7 +102,10 @@ func newMesh(a *app) *mesh {
 	m.rename()
 	m.refill = m.now()
 	m.accept = func(s *stream) {
-		t := tls.Server(s, a.tlsConfig(nil))
+		m.mu.Lock()
+		mine := m.mine
+		m.mu.Unlock()
+		t := tls.Server(s, a.hiddenServer(mine))
 		s.SetDeadline(time.Now().Add(90 * time.Second))
 		if t.Handshake() != nil {
 			s.Close()
@@ -232,7 +237,7 @@ func (m *mesh) announced(p []byte, from addr, hops int) (found []fingerprint) {
 		for _, x := range m.people {
 			for _, k := range x.keys {
 				if b == beacon(k, t) || b == beacon(k, t.Add(-beaconPeriod)) || b == beacon(k, t.Add(beaconPeriod)) {
-					m.near[x.fp] = nearby{from, t, hops}
+					m.near[x.fp] = nearby{from, t, hops, k}
 					found = append(found, x.fp)
 				}
 			}
@@ -512,8 +517,13 @@ func (a *app) dialMesh(fp fingerprint) bool {
 		return false
 	}
 	s := m.dial(n.at)
-	t := tls.Client(s, a.tlsConfig(&fp))
 	s.SetDeadline(time.Now().Add(90 * time.Second))
+	conf, err := a.hiddenClient(&fp, n.key)
+	if err != nil {
+		s.Close()
+		return false
+	}
+	t := tls.Client(s, conf)
 	if t.Handshake() != nil {
 		s.Close()
 		return false

@@ -153,13 +153,7 @@ func (s *stream) segment(b []byte) {
 	s.lastGood = time.Now()
 	n := 0
 	for n < len(s.out) && s.out[n].seq < ack && ack <= s.next {
-		if x := s.out[n]; x.tries == 0 {
-			if took := time.Since(x.at); !s.timed {
-				s.rtt, s.timed = took, true
-			} else {
-				s.rtt = (s.rtt*7 + took) / 8
-			}
-		}
+		s.measure(s.out[n])
 		s.window = min(maxWindow, s.window+1/s.window)
 		n++
 	}
@@ -171,6 +165,7 @@ func (s *stream) segment(b []byte) {
 	last := -1
 	for i, x := range s.out {
 		if k := x.seq - ack - 1; x.seq > ack && k < 32 && b[13+k/8]&(1<<(k%8)) != 0 {
+			s.measure(x)
 			x.here, last = true, i
 		}
 	}
@@ -210,6 +205,19 @@ func (s *stream) segment(b []byte) {
 	}
 }
 
+// measure takes the round trip time from a segment that has just been reported. One that was already known to be there
+// says nothing: it was only waiting for something before it to be sent again.
+func (s *stream) measure(x *sent) {
+	if x.tries > 0 || x.here {
+		return
+	}
+	if took := time.Since(x.at); !s.timed {
+		s.rtt, s.timed = took, true
+	} else {
+		s.rtt = (s.rtt*7 + took) / 8
+	}
+}
+
 // clock sends again whatever has gone unanswered, and gives up when nothing has come back for long.
 func (s *stream) clock() {
 	for range time.Tick(200 * time.Millisecond) {
@@ -218,7 +226,7 @@ func (s *stream) clock() {
 		if !done && len(s.out) > 0 {
 			late := false
 			for _, x := range s.out {
-				wait := min(12*time.Second, max(700*time.Millisecond, s.rtt*2+300*time.Millisecond)<<min(x.tries, 2))
+				wait := min(8*time.Second, max(700*time.Millisecond, s.rtt*2+300*time.Millisecond)<<min(x.tries, 2))
 				if x.here || time.Since(x.at) <= wait {
 					continue
 				}

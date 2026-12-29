@@ -44,6 +44,9 @@ func (a *app) watchQuiet() {
 		}
 		n := a.torReceived()
 		busy := n-last > quietBytes
+		if n < last {
+			good, misses = time.Time{}, 0 // another Tor, which is only just starting
+		}
 		last = n
 		if busy && !told {
 			misses, good = 0, time.Now()
@@ -52,8 +55,9 @@ func (a *app) watchQuiet() {
 		if misses == 0 && time.Since(good) < quietIdle {
 			continue
 		}
-		answered, ok := a.askRelay()
-		if !ok || a.quiet.offline.Load() {
+		answered, ok, refused := a.askRelay()
+		// Tor does not even try when it knows of no relay to use. That is news only if there was one before.
+		if !ok && !(refused && !good.IsZero()) || a.quiet.offline.Load() {
 			continue // Tor is only just starting, or being restarted
 		}
 		if answered {
@@ -98,11 +102,11 @@ func (a *app) torReceived() int64 {
 	return n
 }
 
-// askRelay: whether any relay answered. Not ok when Tor cannot build paths yet, which says nothing either way.
-func (a *app) askRelay() (answered, ok bool) {
+// askRelay: whether any relay answered. Not ok when Tor could not be asked, or refused because it has no path to try.
+func (a *app) askRelay() (answered, ok, refused bool) {
 	c, in := a.torControl(quietLook)
 	if c == nil {
-		return false, false
+		return false, false, false
 	}
 	defer c.Close()
 	fmt.Fprint(c, "SETEVENTS CIRC\r\nEXTENDCIRCUIT 0\r\n")
@@ -112,10 +116,10 @@ func (a *app) askRelay() (answered, ok bool) {
 		case len(f) > 1 && f[0] == "250" && f[1] == "EXTENDED":
 			ok = true
 		case len(f) > 3 && f[0] == "650" && f[1] == "CIRC" && (f[3] == "EXTENDED" || f[3] == "BUILT"):
-			return true, true
+			return true, true, false
 		case f == nil || strings.HasPrefix(f[0], "5"):
-			return false, false
+			return false, false, f != nil
 		}
 	}
-	return false, ok
+	return false, ok, false
 }

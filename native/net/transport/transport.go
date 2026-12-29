@@ -24,6 +24,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -261,9 +262,25 @@ func (a *app) checkState(cs tls.ConnectionState, want *fingerprint) error {
 
 // ---- connecting ----
 
+// maxWaiting is how many connections may be in the middle of introducing themselves. When there are more, one makes room: the
+// oldest of those that have not said anything yet, or else the oldest. So someone who opens many and says nothing cannot
+// keep the others out.
+const (
+	maxWaiting = 128
+	firstWord  = 15 * time.Second // from the moment Tor brings a connection until it has said anything at all
+)
+
 // serve accepts connections from our own Tor process. There is no network-facing listener.
 func (a *app) serve(l net.Listener, limit time.Duration) {
-	slots := make(chan struct{}, 16)
+	var mu sync.Mutex
+	var waiting []*peeked
+	leave := func(p *peeked) {
+		mu.Lock()
+		defer mu.Unlock()
+		if i := slices.Index(waiting, p); i >= 0 {
+			waiting = slices.Delete(waiting, i, i+1)
+		}
+	}
 	for {
 		c, err := l.Accept()
 		if err != nil {
@@ -273,24 +290,48 @@ func (a *app) serve(l net.Listener, limit time.Duration) {
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
-		select {
-		case slots <- struct{}{}:
-		default:
-			c.Close()
-			continue
+		p := &peeked{Conn: c}
+		mu.Lock()
+		if waiting = append(waiting, p); len(waiting) > maxWaiting {
+			i := max(0, slices.IndexFunc(waiting, func(x *peeked) bool { return !x.spoke }))
+			waiting[i].Close()
+			waiting = slices.Delete(waiting, i, i+1)
 		}
+		mu.Unlock()
 		go func() {
-			t := tls.Server(c, a.tlsConfig(nil))
-			c.SetDeadline(time.Now().Add(limit))
-			err := t.Handshake()
-			<-slots
-			if err != nil {
-				c.Close()
-				return
+			c.SetDeadline(time.Now().Add(min(limit, firstWord)))
+			if _, err := io.ReadFull(c, p.first[:]); err == nil {
+				mu.Lock()
+				p.spoke = true
+				mu.Unlock()
+				c.SetDeadline(time.Now().Add(limit))
+				t := tls.Server(p, a.tlsConfig(nil))
+				if t.Handshake() == nil {
+					leave(p)
+					a.run(t, false)
+					return
+				}
 			}
-			a.run(t, false)
+			leave(p)
+			c.Close()
 		}()
 	}
+}
+
+// peeked gives back the first byte, which was read to see whether anything comes at all.
+type peeked struct {
+	net.Conn
+	first [1]byte
+	given bool
+	spoke bool // serve's mu held
+}
+
+func (p *peeked) Read(b []byte) (int, error) {
+	if p.given || len(b) == 0 {
+		return p.Conn.Read(b)
+	}
+	p.given = true
+	return copy(b, p.first[:]), nil
 }
 
 var onionName = regexp.MustCompile(`^[a-z2-7]{56}\.onion$`)
