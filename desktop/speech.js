@@ -6,16 +6,16 @@ const { spawn } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 
 module.exports = (folder, heard) => {
-  let worker = null;
+  let worker = null, dead = 0;
   function open() {
-    if (worker) return;
+    if (worker || Date.now() - dead < 5000) return;
     const w = worker = utilityProcess.fork(path.join(__dirname, 'speech-worker.js'), [folder], { serviceName: 'Strata speech', stdio: 'ignore' });
     w.on('message', (m) => { if (worker === w) heard(m); });
-    w.on('exit', () => { if (worker === w) worker = null; });
+    w.on('exit', () => { if (worker === w) { worker = null; dead = Date.now(); heard({ failed: true }); } });  // it only leaves by itself when something is wrong
   }
   function close() { if (worker) { const w = worker; worker = null; w.kill(); } }
   /** 20 ms of sound, and who was the loudest in it. */
-  function hear(pcm, who) { open(); worker.postMessage({ pcm, who }); }
+  function hear(pcm, who) { open(); if (worker) worker.postMessage({ pcm, who }); }
 
   const SPEAK = {
     darwin: (file) => ['/usr/bin/say', ['-o', file, '--file-format=WAVE', '--data-format=LEI16@16000', '-f', '-']],

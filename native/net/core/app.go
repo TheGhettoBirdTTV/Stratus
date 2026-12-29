@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"strconv"
@@ -137,6 +138,8 @@ func (a *App) Handle(message []byte) {
 		a.sound.mic(pcm)
 	case "speech": // what someone said in a call that the AI takes, in writing
 		go a.ai.overheard(q.Who, q.A)
+	case "speechFailed":
+		a.ai.report(errors.New("This computer could not write down what people say, so the assistant hears nothing in calls."))
 	case "save": // writes a decrypted copy where the user chose
 		go func() { reply(obj{"ok": a.saveTo(q.Who, q.A, q.B)}) }()
 	case "online": // whether there is any network at all

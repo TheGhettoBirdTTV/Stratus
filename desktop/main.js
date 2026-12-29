@@ -229,7 +229,7 @@ function news(m) {
 
 // ---- calls ----
 let ring, robot = false;
-const speech = require('./speech')(path.join(DEV && DEV.bin || path.join(app.isPackaged ? process.resourcesPath : __dirname, 'bin'), 'speech'), (m) => tell({ t: 'speech', a: m.text, who: m.who }));
+const speech = require('./speech')(path.join(DEV && DEV.bin || path.join(app.isPackaged ? process.resourcesPath : __dirname, 'bin'), 'speech'), (m) => tell(m.failed ? { t: 'speechFailed' } : { t: 'speech', a: m.text, who: m.who }));
 function line(m) {
   run('app.changed()');
   if (m.ringing && !ring) { ring = new Notification({ title: 'Incoming call', body: 'Open Strata to answer', silent: true, urgency: 'critical', timeoutType: 'never' }); ring.on('click', openWindow); ring.show(); openWindow(); if (MAC) app.dock.bounce('critical'); else win.flashFrame(true); }

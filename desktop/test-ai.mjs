@@ -23,7 +23,8 @@ mkdirSync(claudeDir, { recursive: true }); writeFileSync(path.join(claudeDir, 'c
 
 async function open(name) {
   const dir = mkdtempSync(path.join(tmpdir(), 'strata-'));
-  const args = ['--user-data-dir=' + dir, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + path.join(here, '..', 'test', 'hello.wav'), ...(process.platform === 'linux' && (process.getuid() === 0 || !APP) ? ['--no-sandbox'] : [])];
+  const args = ['--user-data-dir=' + dir, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + path.join(here, '..', 'test', 'hello.wav'), ...(process.platform === 'darwin' ? ['--disable-features=AudioServiceSandbox'] : []),  // or the pretend microphone may not read its recording
+    ...(process.platform === 'linux' && (process.getuid() === 0 || !APP) ? ['--no-sandbox'] : [])];
   const env = { ...process.env, PATH: tools + path.delimiter + process.env.PATH, STRATA_ADAPTER: name === 'Ann' ? 'hci0' : 'hci1' };
   if (name === 'Ann' && process.env.STRATA_DEV) env.STRATA_DEV = JSON.stringify({ ...JSON.parse(process.env.STRATA_DEV), home });
   const app = await _electron.launch({ executablePath: APP || undefined, args: APP ? args : ['.', ...args], timeout: 60000, env });
@@ -77,7 +78,7 @@ try {
   await a.call('ai', 'calls', '1'); const ring = await until(async () => { const t = (await c.use('wait_for_news', { seconds: 10 })).text; return t.includes('is calling') && t; }, 'told of the call'); ok(ring.includes('Ben is calling'), 'it is told that someone calls');
   ok(!(await c.use('answer_call')).bad, 'it answers'); await a.see('Your AI assistant is on the phone'); await a.shot('ai-4-call'); ok(!a.app.windows().some((w) => w.url().includes('audio.invalid')), 'the microphone of the computer stays closed');
   let loud = 0; await until(async () => { loud = Math.max(loud, ...(await b.call('levels')).peers.map((p) => p.level)); return loud > 20; }, 'its voice', 60000); ok(true, 'Ben hears it introduce itself');
-  let heard = ''; await until(async () => { heard += ' ' + (await c.use('listen_to_call', { seconds: 20 })).text; return /country/i.test(heard); }, 'speech in writing: ' + heard, 90000); console.log('    heard:', heard.trim().split('\n').pop()); ok(/Ben: /.test(heard) && /ask what you can do/i.test(heard), 'it gets what Ben says in writing');
+  let heard = '', mic = 0; await until(async () => { mic = Math.max(mic, (await b.call('levels')).me); heard += ' ' + (await c.use('listen_to_call', { seconds: 20 })).text; return /country/i.test(heard); }, 'speech in writing', 90000).catch(async (e) => { throw new Error(`${e.message}; heard: ${heard}; Ben's microphone: ${mic}; ${(await a.call('ai')).problem}`); }); console.log('    heard:', heard.trim().split('\n').pop()); ok(/Ben: /.test(heard) && /ask what you can do/i.test(heard), 'it gets what Ben says in writing');
   const quiet = await until(async () => (await b.call('levels')).peers.every((p) => p.level < 5), 'silence', 60000); loud = 0; const spoke = await c.use('say_in_call', { text: 'That sounds good. See you then.' }); await until(async () => { loud = Math.max(loud, ...(await b.call('levels')).peers.map((p) => p.level)); return loud > 20; }, 'its answer', 30000); ok(quiet && !spoke.bad, 'and answers out loud');
   await a.tap('Take over'); await a.see('Mute'); ok((await c.use('say_in_call', { text: 'x' })).bad && !(await a.call('state')).call.robot, 'its owner can take over the call'); await a.tap('Hang up'); await until(async () => !(await b.call('state')).call, 'over');
 
