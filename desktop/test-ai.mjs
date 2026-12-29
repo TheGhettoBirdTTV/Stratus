@@ -2,7 +2,7 @@
 //   node test-ai.mjs SHOTS         see test/desktop.sh; or APP=path/to/Strata for a packaged one, over the real Tor network
 import { _electron } from 'playwright-core';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 const out = process.argv[2] || 'shots', APP = process.env.APP, WIN = process.platform === 'win32', PATIENCE = APP ? 240000 : 90000, here = import.meta.dirname;
@@ -48,13 +48,13 @@ try {
   const A = (await a.call('state')).fp, B = (await b.call('state')).fp;
   await b.call('add', (await a.call('invite')).text); await a.see('wants to connect'); await a.tap('Accept'); await a.see('Connected. Say hello');
   await until(async () => (await b.call('chat', A)).online, 'connected');
-  const socket = path.join(a.dir, 'data', 'ai.sock');
-  ok(!existsSync(socket) && !(await a.call('ai')).on, 'it is off, and there is no way in');
+  const socket = path.join(a.dir, 'data', 'ai.sock'), open = () => readdirSync(path.join(a.dir, 'data')).includes('ai.sock');  // Windows does not let Node look at such a file, only see that it is there
+  ok(!open() && !(await a.call('ai')).on, 'it is off, and there is no way in');
 
   // Switched on by hand, for one chat.
   await a.tap('You'); await a.tap('Profile and settings'); await a.page.waitForTimeout(700); await a.page.getByRole('button', { name: /in chats you choose/ }).click(); await a.page.getByRole('checkbox', { name: 'AI assistant' }).click();
   await a.page.getByRole('button', { name: /Ben/ }).click(); await a.shot('ai-1-choice'); await a.page.getByRole('radio', { name: 'It can read', exact: true }).click(); await until(async () => (await a.call('ai')).chats[B] === 'read', 'chosen');
-  await until(() => existsSync(socket), 'the way in'); await a.shot('ai-2-page');
+  await until(open, 'the way in'); await a.shot('ai-2-page');
   if (!APP) {
     await a.page.getByRole('button', { name: 'Connect Claude' }).click(); await a.tap('Connect Claude'); await a.see('Restart Claude'); await a.page.getByRole('button', { name: 'Connect ChatGPT' }).click(); await a.tap('Connect ChatGPT'); await a.page.getByRole('button', { name: 'Disconnect ChatGPT' }).waitFor();
     const c = JSON.parse(readFileSync(path.join(claudeDir, 'claude_desktop_config.json'))), t = readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8');
@@ -87,7 +87,7 @@ try {
   ok(q.args.join(' ').includes('-p --safe-mode --tools') && q.args[q.args.indexOf('--tools') + 1] === '' && q.files.length === 0 && q.said.includes('I work until six.') && q.said.includes('where are you?'), 'it answers by itself, and the program it asks has no tools and an empty folder');
   await b.call('startCall', A); await until(async () => { const s = (await a.call('state')).call; return s && s.robot && s.connected; }, 'picks up', 60000); await until(async () => JSON.parse(readFileSync(log)).said.includes('PHONE CALL WITH Ben'), 'talks', 120000); ok(true, 'it takes a call by itself');
   await until(async () => !(await b.call('state')).call && !(await a.call('state')).call, 'says goodbye', 120000); ok(true, 'and hangs up when it is done');
-  await a.call('ai', 'on', ''); await until(() => !existsSync(socket), 'closed'); ok(true, 'switched off, the way in is gone');
+  await a.call('ai', 'on', ''); await until(() => !open(), 'closed'); ok(true, 'switched off, the way in is gone');
   ok(!a.problems.length && !b.problems.length, 'no errors ' + a.problems.concat(b.problems)); console.log(passed + ' AI checks passed');
 } catch (e) { await a.shot('ai-failed-a').catch(() => {}); await b.shot('ai-failed-b').catch(() => {}); console.log(await a.call('ai').catch(String)); throw e; } finally { for (const x of [a, b]) await Promise.race([x.app.evaluate(({ app }) => app.quit()).catch(() => {}), new Promise((r) => setTimeout(r, 8000))]); }
 process.exit(0);
