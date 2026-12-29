@@ -93,6 +93,9 @@ func (u *updates) fail() {
 // update is what the transport found: 0 nothing, 1 something new, 2 on its way, 3 here and checked, 4 failed.
 func (a *App) update(state int, version string, percent int, notes, path string) {
 	u := a.updates
+	if u == nil {
+		return
+	}
 	u.mu.Lock()
 	fresh := false
 	if state == 4 {
@@ -116,6 +119,9 @@ func (a *App) update(state int, version string, percent int, notes, path string)
 // lost: the transport ended, and with it whatever it was fetching. It goes on from there next time.
 func (a *App) lost() {
 	u := a.updates
+	if u == nil {
+		return
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.state == "asking" || u.state == "loading" {

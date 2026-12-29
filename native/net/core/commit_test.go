@@ -37,6 +37,7 @@ func (c *counting) message()     { c.messages++ }
 func (c *counting) request()     { c.requests++ }
 func (c *counting) plan(string)  { c.news++ }
 func (c *counting) changed()     {}
+func (c *counting) lost()        {}
 func (c *counting) callChanged() {}
 
 type rig struct {
